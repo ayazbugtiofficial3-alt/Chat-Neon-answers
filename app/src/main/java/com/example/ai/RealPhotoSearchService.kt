@@ -239,4 +239,44 @@ object RealPhotoSearchService {
             null
         }
     }
+
+    /**
+     * Fetches factual topic summary and article URL from Wikipedia over HTTPS without requiring API keys or App Check.
+     * Returns Pair(extract, pageUrl) or null if not found.
+     */
+    suspend fun fetchWikipediaSummary(topic: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val cleanTopic = MultilingualVoiceIntentAnalyzer.extractCleanVisualSubject(topic).ifBlank { topic.trim() }
+        if (cleanTopic.isBlank()) return@withContext null
+
+        return@withContext try {
+            val encoded = URLEncoder.encode(cleanTopic.replace(' ', '_'), "UTF-8")
+            val url = "https://en.wikipedia.org/api/rest_v1/page/summary/$encoded"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val json = JSONObject(body)
+                val extract = json.optString("extract").trim()
+                val pageUrl = json.optJSONObject("content_urls")
+                    ?.optJSONObject("desktop")
+                    ?.optString("page")
+                    .orEmpty()
+                    .ifBlank { "https://en.wikipedia.org/wiki/$encoded" }
+
+                if (extract.length >= 25) {
+                    Pair(extract, pageUrl)
+                } else null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(PHOTO_SEARCH_TAG, "Wikipedia summary fetch failed for $topic: ${e.message}")
+            null
+        }
+    }
 }

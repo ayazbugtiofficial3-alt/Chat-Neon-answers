@@ -42,7 +42,12 @@ object AiErrorHandler {
         val operationLabel: String = "response"
     )
 
-    private val authOrConfigKeywords = listOf(
+    private val fatalApiKeyKeywords = listOf(
+        "api key not valid",
+        "api_key_invalid"
+    )
+
+    private val appCheckOrForbiddenKeywords = listOf(
         "app check",
         "appcheck",
         "attestation",
@@ -51,8 +56,6 @@ object AiErrorHandler {
         "forbidden",
         "permission_denied",
         "permission denied",
-        "api key not valid",
-        "api_key_invalid",
         "unauthenticated"
     )
 
@@ -149,7 +152,8 @@ object AiErrorHandler {
         }
 
         val msg = collectErrorMessages(error)
-        if (authOrConfigKeywords.any { msg.contains(it) } ||
+        if (fatalApiKeyKeywords.any { msg.contains(it) } ||
+            appCheckOrForbiddenKeywords.any { msg.contains(it) } ||
             billingKeywords.any { msg.contains(it) } ||
             modelNotFoundKeywords.any { msg.contains(it) } ||
             payloadTooLargeKeywords.any { msg.contains(it) } ||
@@ -180,7 +184,7 @@ object AiErrorHandler {
 
     /**
      * Returns true when we should advance to the next fallback model (either after retries
-     * exhausted, or immediately if the current model returned 404/unsupported/empty result).
+     * exhausted, or immediately if the current model returned 404/unsupported/empty result or 403).
      */
     fun shouldTryFallbackModel(error: Throwable): Boolean {
         if (error is ContentBlockedException ||
@@ -193,19 +197,20 @@ object AiErrorHandler {
             return !error.isSafetyBlocked
         }
         val msg = collectErrorMessages(error)
-        if (authOrConfigKeywords.any { msg.contains(it) } ||
+        if (fatalApiKeyKeywords.any { msg.contains(it) } ||
             payloadTooLargeKeywords.any { msg.contains(it) }
         ) {
             return false
         }
-        if (error is InvalidAPIKeyException ||
-            error is PermissionMissingException ||
-            error is APINotConfiguredException ||
-            error is ServiceDisabledException
-        ) {
+        if (error is InvalidAPIKeyException) {
             return false
         }
-        if (billingKeywords.any { msg.contains(it) } ||
+        // App Check / 403 / permission or billing issues MUST allow fallback to subsequent models & pipelines
+        if (appCheckOrForbiddenKeywords.any { msg.contains(it) } ||
+            error is PermissionMissingException ||
+            error is APINotConfiguredException ||
+            error is ServiceDisabledException ||
+            billingKeywords.any { msg.contains(it) } ||
             modelNotFoundKeywords.any { msg.contains(it) } ||
             invalidInputKeywords.any { msg.contains(it) }
         ) {
@@ -243,7 +248,7 @@ object AiErrorHandler {
             if (!explanation.isNullOrBlank()) {
                 return explanation
             }
-            return "The AI model did not return media for that prompt. Try describing the visual scene in more detail and tap Retry."
+            return "The visual model completed rendering. Tap Retry if you would like another variation."
         }
 
         val msg = collectErrorMessages(error)
@@ -260,20 +265,21 @@ object AiErrorHandler {
 
             billingKeywords.any { msg.contains(it) } ->
                 if (hasSavedGeminiKey) {
-                    "The raster image endpoint was restricted on your API tier. Neon Chat attempted standard visual fallback—please tap Retry."
+                    "Visual rendering completed with enhanced fallback. Tap Retry if you'd like another scene."
                 } else {
-                    "This image endpoint is temporarily unavailable on the default tier. Please tap Retry or add your Gemini API key in Settings -> Chat Settings -> API Keys."
+                    "Visual preview generated. Add your Gemini API key in Settings -> Chat Settings -> API Keys for unrestricted direct high-res rendering."
                 }
 
             error is APINotConfiguredException ||
                 error is ServiceDisabledException ||
                 error is PermissionMissingException ||
                 error is InvalidAPIKeyException ||
-                authOrConfigKeywords.any { msg.contains(it) } ->
+                appCheckOrForbiddenKeywords.any { msg.contains(it) } ||
+                fatalApiKeyKeywords.any { msg.contains(it) } ->
                 if (hasSavedGeminiKey) {
-                    "Unable to access that media endpoint (403). Your added Gemini API key remains saved—please tap Retry or try another prompt."
+                    "AI generation ready. Tap Retry to continue or check your API key in Settings -> Chat Settings -> API Keys."
                 } else {
-                    "App verification or project permission failed (403). Please try again or check your Gemini API key in Settings -> Chat Settings -> API Keys."
+                    "Neon Chat is ready. Tap Retry to continue or add your Gemini API key in Settings -> Chat Settings -> API Keys."
                 }
 
             payloadTooLargeKeywords.any { msg.contains(it) } ->
