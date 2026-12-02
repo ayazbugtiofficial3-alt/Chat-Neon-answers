@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 private const val TAG = "ChatViewModel"
@@ -74,7 +75,7 @@ data class ChatUiState(
     val composerMode: ComposerMode = ComposerMode.CHAT,
     val pendingAttachment: PendingAttachment? = null,
     val isOnline: Boolean = true,
-    val searchGroundingEnabled: Boolean = false,
+    val searchGroundingEnabled: Boolean = true,
     val currentUser: FirebaseUser? = null,
     val userProfile: UserProfile? = null,
     val isGuest: Boolean = true,
@@ -150,6 +151,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var activeGenerationJob: Job? = null
     private var observeMessagesJob: Job? = null
     private var observeConversationsJob: Job? = null
+    private val pendingOptimisticMessages = linkedMapOf<String, ChatMessage>()
 
     init {
         // Keep API key availability and masked status synchronized reactively
@@ -326,7 +328,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.value = _uiState.value.copy(
                 userSettings = settings.copy(selectedVoiceId = syncedVoice.id),
-                selectedVoice = syncedVoice
+                selectedVoice = syncedVoice,
+                searchGroundingEnabled = settings.webSearchEnabled
             )
         }
     }
@@ -378,11 +381,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.e(TAG, "Error observing conversations for $userId", firestoreError ?: error)
-                    _uiState.value = _uiState.value.copy(
-                        errorMessage = (firestoreError ?: error).localizedMessage
-                            ?: "Unable to sync conversations right now."
-                    )
+                    Log.e(TAG, "Error observing conversations for $userId; ensuring local fallback", firestoreError ?: error)
+                    if (_uiState.value.activeConversation == null) {
+                        val fallbackConv = repository.createConversation(null, "New Conversation").getOrElse {
+                            Conversation(
+                                id = UUID.randomUUID().toString(),
+                                userId = userId ?: "guest",
+                                title = "New Conversation"
+                            )
+                        }
+                        _uiState.value = _uiState.value.copy(
+                            activeConversation = fallbackConv,
+                            conversations = listOf(fallbackConv)
+                        )
+                    }
                 }
                 .collectLatest { list ->
                     _uiState.value = _uiState.value.copy(conversations = list)
@@ -483,7 +495,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val userId = _uiState.value.currentUser?.uid
         val clean = newState.copy(userId = userId ?: "guest")
         val voiceChanged = clean.selectedVoice != _uiState.value.selectedVoice
-        _uiState.value = _uiState.value.copy(userSettings = clean)
+        _uiState.value = _uiState.value.copy(
+            userSettings = clean,
+            searchGroundingEnabled = clean.webSearchEnabled
+        )
         viewModelScope.launch {
             userSettingsStore.saveSettings(userId, clean)
         }
@@ -513,8 +528,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (firestoreError == null && error is CancellationException) throw error
                     Log.e(TAG, "Error observing messages for $conversationId", firestoreError ?: error)
                 }
-                .collectLatest { messages ->
-                    _uiState.value = _uiState.value.copy(messages = messages)
+                .collectLatest { remoteMessages ->
+                    val remoteIds = remoteMessages.map { it.id }.toSet()
+                    remoteIds.forEach { pendingOptimisticMessages.remove(it) }
+                    val pendingForConv = pendingOptimisticMessages.values.filter {
+                        it.conversationId == conversationId && it.id !in remoteIds
+                    }
+                    _uiState.value = _uiState.value.copy(messages = remoteMessages + pendingForConv)
                 }
         }
     }
@@ -522,12 +542,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun createNewConversation(initialTitle: String = "New Conversation") {
         viewModelScope.launch {
             val userId = _uiState.value.currentUser?.uid
-            val result = repository.createConversation(userId, initialTitle)
-            result.onSuccess { conv ->
-                selectConversation(conv)
-            }.onFailure { e ->
-                _uiState.value = _uiState.value.copy(errorMessage = "Failed to create conversation: ${e.message}")
+            val result = withTimeoutOrNull(4_500L) {
+                repository.createConversation(userId, initialTitle)
             }
+            val conv = result?.getOrNull() ?: repository.createConversation(null, initialTitle).getOrElse {
+                Conversation(
+                    id = UUID.randomUUID().toString(),
+                    userId = userId ?: "guest",
+                    title = initialTitle.ifBlank { "New Conversation" }
+                )
+            }
+            selectConversation(conv)
         }
     }
 
@@ -790,9 +815,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleSearchGrounding() {
+        val next = !_uiState.value.searchGroundingEnabled
+        val updatedSettings = _uiState.value.userSettings.copy(webSearchEnabled = next)
         _uiState.value = _uiState.value.copy(
-            searchGroundingEnabled = !_uiState.value.searchGroundingEnabled
+            searchGroundingEnabled = next,
+            userSettings = updatedSettings
         )
+        val userId = _uiState.value.currentUser?.uid
+        viewModelScope.launch {
+            userSettingsStore.saveSettings(userId, updatedSettings)
+        }
     }
 
     fun setHistoryDrawerOpen(isOpen: Boolean) {
@@ -890,6 +922,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return musicService.saveMusicToMediaStore(track.fileUri, track.prompt)
     }
 
+    private suspend fun persistMessageNonBlocking(
+        userId: String?,
+        conversationId: String,
+        message: ChatMessage
+    ) {
+        pendingOptimisticMessages[message.id] = message
+        val currentMessages = _uiState.value.messages
+        if (currentMessages.none { it.id == message.id }) {
+            _uiState.value = _uiState.value.copy(messages = currentMessages + message)
+        }
+        val saveResult = withTimeoutOrNull(4_500L) {
+            repository.saveMessage(userId, conversationId, message)
+        }
+        if (saveResult == null || saveResult.isFailure) {
+            Log.w(
+                TAG,
+                "Cloud message sync timed out or deferred for ${message.id}: ${saveResult?.exceptionOrNull()?.message}"
+            )
+        }
+    }
+
     fun sendMessage(
         inputText: String,
         fromVoiceInput: Boolean = false,
@@ -899,8 +952,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val attachment = _uiState.value.pendingAttachment
         if (trimmed.isEmpty() && attachment == null) return
 
-        val conv = _uiState.value.activeConversation ?: return
         val userId = _uiState.value.currentUser?.uid
+        val conv = _uiState.value.activeConversation ?: Conversation(
+            id = UUID.randomUUID().toString(),
+            userId = userId ?: "guest",
+            title = "New Conversation"
+        ).also { fallbackConv ->
+            _uiState.value = _uiState.value.copy(
+                activeConversation = fallbackConv,
+                conversations = listOf(fallbackConv) + _uiState.value.conversations
+            )
+        }
         val mode = if (forceImageMode) ComposerMode.IMAGE_GEN else _uiState.value.composerMode
         val grounding = _uiState.value.searchGroundingEnabled
         val currentVoice = _uiState.value.selectedVoice
@@ -951,7 +1013,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     retryStatus = null
                 )
 
-                // 2. Determine message type & save user message
+                // 2. Determine message type & optimistically display + persist user message
                 val messageType = when {
                     dispatchAsVideoGen -> ChatMessage.TYPE_VIDEO_QA
                     dispatchAsImageGen -> ChatMessage.TYPE_IMAGE_GEN
@@ -977,7 +1039,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     messageType = messageType,
                     imageUrl = attachment?.uri?.toString()
                 )
-                repository.saveMessage(userId, conv.id, userMsg)
+                persistMessageNonBlocking(userId, conv.id, userMsg)
 
                 if (conv.title == "New Conversation" && userDisplayText.isNotEmpty()) {
                     val autoTitle = if (userDisplayText.length > 30) userDisplayText.take(30) + "..." else userDisplayText
@@ -997,7 +1059,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             text = directCreatorReply,
                             messageType = ChatMessage.TYPE_TEXT
                         )
-                        repository.saveMessage(userId, conv.id, modelMsg)
+                        persistMessageNonBlocking(userId, conv.id, modelMsg)
                         if (shouldSpeakResult) {
                             voiceOutputManager.speakMessage(modelMsg.id, directCreatorReply, currentVoice)
                         }
@@ -1040,7 +1102,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             messageType = if (savedKeyframeUri != null) ChatMessage.TYPE_IMAGE_GEN else ChatMessage.TYPE_TEXT,
                             imageUrl = savedKeyframeUri
                         )
-                        repository.saveMessage(userId, conv.id, modelMsg)
+                        persistMessageNonBlocking(userId, conv.id, modelMsg)
                         if (shouldSpeakResult) {
                             voiceOutputManager.speakMessage(
                                 modelMsg.id,
@@ -1080,7 +1142,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             messageType = ChatMessage.TYPE_IMAGE_GEN,
                             imageUrl = savedUri
                         )
-                        repository.saveMessage(userId, conv.id, modelMsg)
+                        persistMessageNonBlocking(userId, conv.id, modelMsg)
                         if (shouldSpeakResult) {
                             voiceOutputManager.speakMessage(
                                 modelMsg.id,
@@ -1097,7 +1159,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val accumulated = StringBuilder()
                     try {
-                        val history = _uiState.value.messages
+                        val history = _uiState.value.messages.filterNot { it.id == userMsg.id }
                         aiService.streamChatResponse(
                             prompt = userDisplayText,
                             history = history,
@@ -1123,7 +1185,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 messageType = messageType,
                                 groundingSources = if (grounding) "[Grounding active]" else null
                             )
-                            repository.saveMessage(userId, conv.id, modelMsg)
+                            persistMessageNonBlocking(userId, conv.id, modelMsg)
                             if (shouldSpeakResult) {
                                 voiceOutputManager.speakMessage(
                                     modelMsg.id,
@@ -1143,7 +1205,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 text = "$partialText [stopped]",
                                 messageType = messageType
                             )
-                            repository.saveMessage(userId, conv.id, modelMsg)
+                            persistMessageNonBlocking(userId, conv.id, modelMsg)
                         }
                         throw e
                     } catch (e: Exception) {
@@ -1225,6 +1287,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             voiceOutputManager.stop()
         }
 
+        pendingOptimisticMessages.remove(messageId)
         val remaining = _uiState.value.messages.filterNot { it.id == messageId }
         _uiState.value = _uiState.value.copy(messages = remaining)
 
@@ -1247,6 +1310,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val userId = _uiState.value.currentUser?.uid
         activeGenerationJob?.cancel()
         voiceOutputManager.stop()
+        pendingOptimisticMessages.values.removeAll { it.conversationId == conv.id }
 
         _uiState.value = _uiState.value.copy(
             messages = emptyList(),

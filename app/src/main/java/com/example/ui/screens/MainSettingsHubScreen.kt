@@ -126,11 +126,24 @@ fun MainSettingsHubScreen(
     onClearMusicApiKey: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
     val palette = NeonTheme.palette
     val context = LocalContext.current
-
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
+    var geminiInput by remember { mutableStateOf("") }
+    var musicInput by remember { mutableStateOf("") }
+
+    val handleBackNavigation: () -> Unit = {
+        if (com.example.data.ApiKeyPreferencesStore.isLikelyValidGeminiKey(geminiInput)) {
+            onSaveGeminiApiKey(geminiInput)
+            geminiInput = ""
+        }
+        if (com.example.data.ApiKeyPreferencesStore.isLikelyValidMusicKey(musicInput)) {
+            onSaveMusicApiKey(musicInput)
+            musicInput = ""
+        }
+        if (activeSection != null) activeSection = null else onBack()
+    }
+    BackHandler(onBack = handleBackNavigation)
 
     // Photo picker for reference photos
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -173,9 +186,7 @@ fun MainSettingsHubScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     IconButton(
-                        onClick = {
-                            if (activeSection != null) activeSection = null else onBack()
-                        },
+                        onClick = handleBackNavigation,
                         modifier = Modifier
                             .size(44.dp)
                             .testTag("settings_hub_back_button")
@@ -643,8 +654,6 @@ fun MainSettingsHubScreen(
                         }
                         SettingsSection.CHAT_SETTINGS -> {
                             item {
-                                var geminiInput by remember { mutableStateOf("") }
-                                var musicInput by remember { mutableStateOf("") }
                                 var showGeminiKey by remember { mutableStateOf(false) }
                                 var showMusicKey by remember { mutableStateOf(false) }
 

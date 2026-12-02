@@ -119,6 +119,7 @@ class SwipeUpNewChatTest {
                             currentUser = null,
                             isGuest = true,
                             onOpenDrawer = {},
+                            onOpenSettingsHub = {},
                             onVipClick = {},
                             onAccountClick = {}
                         )

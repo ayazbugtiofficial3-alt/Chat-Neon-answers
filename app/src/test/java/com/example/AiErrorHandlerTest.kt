@@ -85,7 +85,7 @@ class AiErrorHandlerTest {
             listOf("gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
             attempts
         )
-        assertTrue(statusUpdates.any { it.contains("Switching to backup Gemini model") })
+        assertTrue(statusUpdates.any { it.contains("switching to gemini-3.5-flash-lite") })
     }
 
     @Test
@@ -110,8 +110,19 @@ class AiErrorHandlerTest {
         }
 
         assertEquals(
-            "Our AI models are busy at the moment. Please tap retry in a few seconds.",
+            "The AI backend is experiencing heavy load after retries across backup models. Please tap Retry in a moment.",
             caught?.userMessage
         )
+    }
+
+    @Test
+    fun `billing errors allow fallback and never display blaze blocking message`() {
+        val err = IllegalStateException("Imagen API is only accessible to billed users on a Firebase Blaze billing plan")
+        assertTrue(AiErrorHandler.shouldTryFallbackModel(err))
+        val msgNoKey = AiErrorHandler.toUserFriendlyMessage(err, hasSavedGeminiKey = false)
+        val msgWithKey = AiErrorHandler.toUserFriendlyMessage(err, hasSavedGeminiKey = true)
+        assertFalse(msgNoKey.contains("requires an active Firebase Blaze billing plan", ignoreCase = true))
+        assertFalse(msgWithKey.contains("requires an active Firebase Blaze billing plan", ignoreCase = true))
+        assertFalse(msgWithKey.contains("add your gemini api key", ignoreCase = true))
     }
 }

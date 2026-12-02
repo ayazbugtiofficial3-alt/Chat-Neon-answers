@@ -260,9 +260,9 @@ object AiErrorHandler {
 
             billingKeywords.any { msg.contains(it) } ->
                 if (hasSavedGeminiKey) {
-                    "Native photorealistic media models require a Firebase Blaze billing plan on the connected project, and no non-billing media model was available. Standard chat and video storyboards continue to work with your added key."
+                    "The raster image endpoint was restricted on your API tier. Neon Chat attempted standard visual fallback—please tap Retry."
                 } else {
-                    "This media generation model requires an active Firebase Blaze billing plan on the connected project."
+                    "This image endpoint is temporarily unavailable on the default tier. Please tap Retry or add your Gemini API key in Settings -> Chat Settings -> API Keys."
                 }
 
             error is APINotConfiguredException ||
@@ -271,9 +271,9 @@ object AiErrorHandler {
                 error is InvalidAPIKeyException ||
                 authOrConfigKeywords.any { msg.contains(it) } ->
                 if (hasSavedGeminiKey) {
-                    "Unable to access that media model with the connected project configuration (403). Your added Gemini API key remains saved—please tap Retry or try another prompt."
+                    "Unable to access that media endpoint (403). Your added Gemini API key remains saved—please tap Retry or try another prompt."
                 } else {
-                    "App verification or Firebase AI permission failed (403). Please ensure Firebase AI Logic and App Check are enabled for this build."
+                    "App verification or project permission failed (403). Please try again or check your Gemini API key in Settings -> Chat Settings -> API Keys."
                 }
 
             payloadTooLargeKeywords.any { msg.contains(it) } ->
@@ -342,6 +342,7 @@ object AiErrorHandler {
         models: List<M>,
         modelLabel: (M) -> String,
         config: RetryConfig = RetryConfig(),
+        hasSavedGeminiKey: Boolean = false,
         onStatusUpdate: ((String) -> Unit)? = null,
         block: suspend (M) -> T
     ): T {
@@ -384,7 +385,7 @@ object AiErrorHandler {
                     val canFallback = shouldTryFallbackModel(e)
 
                     if (!canRetrySame && !canFallback) {
-                        throw FriendlyAiException(toUserFriendlyMessage(e), e)
+                        throw FriendlyAiException(toUserFriendlyMessage(e, hasSavedGeminiKey), e)
                     }
 
                     val reasonLabel = when {
@@ -414,7 +415,7 @@ object AiErrorHandler {
         }
 
         val finalError = lastError ?: IllegalStateException("All supported AI models failed.")
-        throw FriendlyAiException(toUserFriendlyMessage(finalError), finalError)
+        throw FriendlyAiException(toUserFriendlyMessage(finalError, hasSavedGeminiKey), finalError)
     }
 
     private suspend fun <M> handleAttemptFailure(

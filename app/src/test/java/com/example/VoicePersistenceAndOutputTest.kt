@@ -19,14 +19,15 @@ import org.robolectric.annotation.Config
 class VoicePersistenceAndOutputTest {
 
     @Test
-    fun `exactly six unique AI voices are defined`() {
+    fun `seven unique AI voices are defined`() {
         val voices = AiVoiceOption.entries
-        assertEquals(6, voices.size)
-        assertEquals(6, voices.map { it.id }.toSet().size)
+        assertEquals(7, voices.size)
+        assertEquals(7, voices.map { it.id }.toSet().size)
         assertEquals(
             listOf(
-                "Male Voice",
+                "Male Voice (Man)",
                 "Female Voice",
+                "Child Voice",
                 "Deep Male Voice",
                 "Soft Female Voice",
                 "Professional Voice",

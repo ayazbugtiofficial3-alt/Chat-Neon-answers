@@ -2,6 +2,7 @@ package com.example
 
 import com.example.ai.AppLanguage
 import com.example.ai.MultilingualVoiceIntentAnalyzer
+import com.example.ai.RealPhotoSearchService
 import com.example.ai.VoiceIntentType
 import com.example.voice.VoiceOutputManager
 import org.junit.Assert.assertEquals
@@ -47,6 +48,13 @@ class MultilingualVoiceIntentAnalyzerTest {
         val englishImg = MultilingualVoiceIntentAnalyzer.analyzeFast("Generate a futuristic city photo")
         assertEquals(VoiceIntentType.IMAGE_GENERATION, englishImg.intent)
         assertEquals(AppLanguage.ENGLISH, englishImg.detectedLanguage)
+
+        val dubaiImg = MultilingualVoiceIntentAnalyzer.analyzeFast("Dubai photo create")
+        assertEquals(VoiceIntentType.IMAGE_GENERATION, dubaiImg.intent)
+        assertEquals("Dubai", MultilingualVoiceIntentAnalyzer.extractCleanVisualSubject("Dubai photo create"))
+        val dubaiQueries = RealPhotoSearchService.buildFallbackSearchQueries("Dubai photo create")
+        assertTrue(dubaiQueries.any { it.contains("Burj Khalifa", ignoreCase = true) })
+        assertTrue(dubaiQueries.contains("Dubai"))
     }
 
     @Test

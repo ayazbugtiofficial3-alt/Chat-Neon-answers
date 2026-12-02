@@ -53,13 +53,13 @@ object MultilingualVoiceIntentAnalyzer {
     // Visual asset nouns across English, Hindi, Urdu, Arabic
     private val imageTargetNouns = listOf(
         // English
-        "image", "photo", "picture", "painting", "drawing", "artwork", "illustration", "wallpaper", "portrait", "sketch", "poster",
+        "image", "photo", "picture", "pic", "pics", "photograph", "snapshot", "painting", "drawing", "artwork", "illustration", "wallpaper", "portrait", "sketch", "poster",
         // Hindi
         "तस्वीर", "फोटो", "चित्र", "इमेज", "पेंटिंग", "ड्राइंग", "स्केच", "वॉलपेपर", "दृश्य",
         // Urdu
         "تصویر", "فوٹو", "امیج", "پینٹنگ", "خاکہ", "منظر", "وال پیپر",
         // Roman Hindi / Urdu
-        "tasveer", "tasvir", "taswir", "chitra", "photo", "image", "picture", "painting", "sketch", "wallpaper",
+        "tasveer", "tasvir", "taswir", "chitra", "photo", "pic", "image", "picture", "painting", "sketch", "wallpaper",
         // Arabic
         "صورة", "صور", "رسمة", "لوحة", "منظر", "تصميم", "خلفية", "بورتريه"
     )
@@ -191,5 +191,25 @@ object MultilingualVoiceIntentAnalyzer {
         return imageCreationVerbs.any { lower.contains(it.lowercase()) || text.contains(it) } ||
             imageTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) } ||
             videoTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) }
+    }
+
+    /**
+     * Strips conversational command verbs and filler nouns (e.g. "Dubai photo create" -> "Dubai")
+     * so image generation & visual search focus strictly on the real subject.
+     */
+    fun extractCleanVisualSubject(rawPrompt: String): String {
+        val stopWords = setOf(
+            "create", "generate", "make", "draw", "paint", "sketch", "render", "design", "show",
+            "give", "find", "get", "me", "a", "an", "the", "of", "for", "with", "please", "pls",
+            "photo", "photos", "image", "images", "picture", "pictures", "pic", "pics",
+            "photograph", "photographs", "wallpaper", "banao", "bana", "do", "ki", "ka", "ke", "ek"
+        )
+        val tokens = rawPrompt.trim()
+            .split(Regex("\\s+"))
+            .filter { token ->
+                val cleanToken = token.lowercase().trim(',', '.', '!', '?', '"', '\'')
+                cleanToken.isNotEmpty() && !stopWords.contains(cleanToken)
+            }
+        return tokens.joinToString(" ").trim()
     }
 }

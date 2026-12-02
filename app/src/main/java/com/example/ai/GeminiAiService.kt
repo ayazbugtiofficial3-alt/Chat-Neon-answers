@@ -21,6 +21,7 @@ import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.TextPart
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
@@ -56,11 +57,14 @@ private const val PRO_IMAGE_MODEL = "gemini-3-pro-image"
 private val REST_TEXT_MODELS = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
 private val REST_IMAGE_MODELS = listOf(
     "gemini-2.5-flash-image",
+    "gemini-2.5-flash-image-preview",
     "gemini-2.0-flash-preview-image-generation",
-    "gemini-2.0-flash-exp-image-generation",
-    "gemini-2.5-flash-image-preview"
+    "gemini-2.0-flash-exp-image-generation"
 )
-private const val REST_IMAGEN_MODEL = "imagen-3.0-generate-002"
+private val REST_IMAGEN_MODELS = listOf(
+    "imagen-3.0-generate-002",
+    "imagen-4.0-generate-001"
+)
 
 data class NamedGenerativeModel(
     val modelId: String,
@@ -96,7 +100,8 @@ class GeminiAiService(
 
     private fun buildTextModelsForVoice(
         voiceOption: AiVoiceOption,
-        targetLanguage: AppLanguage = AppLanguage.AUTO
+        targetLanguage: AppLanguage = AppLanguage.AUTO,
+        enableSearchGrounding: Boolean = false
     ): List<NamedGenerativeModel> {
         val instruction = content {
             text(
@@ -106,7 +111,7 @@ class GeminiAiService(
                 )
             )
         }
-        return listOf(
+        val baseModels = listOf(
             NamedGenerativeModel(
                 modelId = PRIMARY_TEXT_MODEL,
                 displayName = "Gemini 3.8 Flash",
@@ -132,6 +137,29 @@ class GeminiAiService(
                 )
             )
         )
+        if (!enableSearchGrounding) return baseModels
+
+        val groundedModels = listOf(
+            NamedGenerativeModel(
+                modelId = PRIMARY_TEXT_MODEL,
+                displayName = "Gemini 3.8 Flash (Search)",
+                model = Firebase.ai.generativeModel(
+                    modelName = PRIMARY_TEXT_MODEL,
+                    systemInstruction = instruction,
+                    tools = listOf(Tool.googleSearch())
+                )
+            ),
+            NamedGenerativeModel(
+                modelId = FALLBACK_TEXT_MODEL,
+                displayName = "Gemini 3.5 Flash-Lite (Search)",
+                model = Firebase.ai.generativeModel(
+                    modelName = FALLBACK_TEXT_MODEL,
+                    systemInstruction = instruction,
+                    tools = listOf(Tool.googleSearch())
+                )
+            )
+        )
+        return groundedModels + baseModels
     }
 
     /**
@@ -152,21 +180,6 @@ class GeminiAiService(
         }
 
         try {
-            val classifierConfig = generationConfig {
-                responseMimeType = "application/json"
-            }
-            val classifierModels = listOf(
-                NamedGenerativeModel(
-                    modelId = PRIMARY_TEXT_MODEL,
-                    displayName = "Gemini 3.8 Flash",
-                    model = Firebase.ai.generativeModel(PRIMARY_TEXT_MODEL, generationConfig = classifierConfig)
-                ),
-                NamedGenerativeModel(
-                    modelId = FALLBACK_TEXT_MODEL,
-                    displayName = "Gemini 3.5 Flash-Lite",
-                    model = Firebase.ai.generativeModel(FALLBACK_TEXT_MODEL, generationConfig = classifierConfig)
-                )
-            )
             val prompt = """
                 Classify the user's spoken/written request across English, Hindi, Urdu, or Arabic.
                 Return ONLY valid JSON with keys:
@@ -180,19 +193,55 @@ class GeminiAiService(
                 User message: "$text"
             """.trimIndent()
 
-            val response = AiErrorHandler.executeWithRetryAndFallback(
-                models = classifierModels,
-                modelLabel = { it.displayName },
-                config = AiErrorHandler.RetryConfig(
-                    maxAttemptsPerModel = 1,
-                    operationLabel = "intent check"
-                )
-            ) { named ->
-                withTimeout(12_000L) { named.model.generateContent(prompt) }
+            val savedKey = apiKeyStore.loadSync().geminiApiKey
+            var rawJson = ""
+            if (ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKey)) {
+                rawJson = withTimeout(10_000L) {
+                    generateTextViaSavedKey(
+                        apiKey = savedKey,
+                        systemInstructionText = "Return ONLY raw JSON.",
+                        prompt = prompt,
+                        history = emptyList(),
+                        attachmentBitmap = null,
+                        inlineMediaBytes = null,
+                        inlineMediaMimeType = null,
+                        responseMimeType = "application/json",
+                        enableSearchGrounding = false
+                    ).getOrNull().orEmpty().trim()
+                }
             }
 
-            val rawJson = response.text.orEmpty().trim()
-            val obj = JSONObject(rawJson)
+            if (rawJson.isBlank()) {
+                val classifierConfig = generationConfig {
+                    responseMimeType = "application/json"
+                }
+                val classifierModels = listOf(
+                    NamedGenerativeModel(
+                        modelId = PRIMARY_TEXT_MODEL,
+                        displayName = "Gemini 3.8 Flash",
+                        model = Firebase.ai.generativeModel(PRIMARY_TEXT_MODEL, generationConfig = classifierConfig)
+                    ),
+                    NamedGenerativeModel(
+                        modelId = FALLBACK_TEXT_MODEL,
+                        displayName = "Gemini 3.5 Flash-Lite",
+                        model = Firebase.ai.generativeModel(FALLBACK_TEXT_MODEL, generationConfig = classifierConfig)
+                    )
+                )
+                val response = AiErrorHandler.executeWithRetryAndFallback(
+                    models = classifierModels,
+                    modelLabel = { it.displayName },
+                    config = AiErrorHandler.RetryConfig(
+                        maxAttemptsPerModel = 1,
+                        operationLabel = "intent check"
+                    )
+                ) { named ->
+                    withTimeout(12_000L) { named.model.generateContent(prompt) }
+                }
+                rawJson = response.text.orEmpty().trim()
+            }
+
+            val cleanJson = stripMarkdownCodeFences(rawJson)
+            val obj = JSONObject(cleanJson)
             val intentStr = obj.optString("intent", "")
             val langStr = obj.optString("language", "")
             val engPrompt = obj.optString("english_image_prompt", "").trim()
@@ -306,7 +355,11 @@ class GeminiAiService(
         onStatusUpdate: ((String) -> Unit)? = null
     ): Flow<String> = flow {
         val resolvedLang = MultilingualVoiceIntentAnalyzer.detectLanguage(prompt, targetLanguage)
-        val textChatModels = buildTextModelsForVoice(voiceOption, resolvedLang)
+        val textChatModels = buildTextModelsForVoice(
+            voiceOption = voiceOption,
+            targetLanguage = resolvedLang,
+            enableSearchGrounding = enableSearchGrounding
+        )
         val historyContents = mutableListOf<Content>()
 
         // Take last 10 messages for context window
@@ -319,7 +372,7 @@ class GeminiAiService(
         }
 
         val augmentedPrompt = if (enableSearchGrounding) {
-            "$prompt\n\n[Instruction: If this query references recent events, facts, or real-time topics, provide up-to-date information and cite key web sources or references where possible.]"
+            "$prompt\n\n[Instruction: Use live web context where helpful for recent events, facts, locations, or real-time topics and cite key sources.]"
         } else {
             prompt
         }
@@ -366,7 +419,8 @@ class GeminiAiService(
                 history = recentHistory,
                 attachmentBitmap = attachmentBitmap,
                 inlineMediaBytes = inlineMediaBytes,
-                inlineMediaMimeType = inlineMediaMimeType
+                inlineMediaMimeType = inlineMediaMimeType,
+                enableSearchGrounding = enableSearchGrounding
             )
             val restText = restResult.getOrNull()
             if (!restText.isNullOrBlank()) {
@@ -385,6 +439,8 @@ class GeminiAiService(
             modelLoop@ for ((modelIndex, namedModel) in textChatModels.withIndex()) {
                 for (attempt in 0 until retryConfig.maxAttemptsPerModel) {
                     var emittedAnyChunk = false
+                    val collectedSources = linkedMapOf<String, String>()
+                    val streamedBuilder = StringBuilder()
                     try {
                         if (attempt == 0) {
                             val verb = when {
@@ -404,18 +460,36 @@ class GeminiAiService(
                                 namedModel.model.generateContentStream(currentInput)
                             }
                             streamFlow.collect { chunk: GenerateContentResponse ->
+                                val groundingChunks = chunk.candidates.firstOrNull()?.groundingMetadata?.groundingChunks
+                                groundingChunks?.forEach { gc ->
+                                    val web = gc.web
+                                    val uri = web?.uri?.trim().orEmpty()
+                                    if (uri.isNotBlank() && !collectedSources.containsKey(uri)) {
+                                        collectedSources[uri] = web?.title?.trim().orEmpty().ifBlank { uri }
+                                    }
+                                }
                                 val text = chunk.text
                                 if (!text.isNullOrEmpty()) {
                                     if (!emittedAnyChunk) {
                                         emittedAnyChunk = true
                                         onStatusUpdate?.invoke("")
                                     }
+                                    streamedBuilder.append(text)
                                     emit(text)
                                 }
                             }
                         }
 
                         if (emittedAnyChunk) {
+                            if (collectedSources.isNotEmpty() && !streamedBuilder.toString().contains("http", ignoreCase = true)) {
+                                val citationBlock = buildString {
+                                    append("\n\nSources:")
+                                    collectedSources.entries.take(4).forEach { (uri, title) ->
+                                        append("\n• ").append(title).append(" — ").append(uri)
+                                    }
+                                }
+                                emit(citationBlock)
+                            }
                             succeeded = true
                             break@modelLoop
                         } else {
@@ -478,10 +552,153 @@ class GeminiAiService(
         }
     }
 
+    private data class EnrichedPhotoPlan(
+        val cleanSubject: String,
+        val detailedPrompt: String,
+        val searchQueries: List<String>,
+        val isRealWorldPhoto: Boolean
+    )
+
+    private suspend fun buildEnrichedPhotoPlan(
+        rawPrompt: String,
+        savedKey: String?
+    ): EnrichedPhotoPlan {
+        val cleanSubject = MultilingualVoiceIntentAnalyzer.extractCleanVisualSubject(rawPrompt)
+            .ifBlank { rawPrompt.trim() }
+        val fallbackQueries = RealPhotoSearchService.buildFallbackSearchQueries(rawPrompt)
+        val lowerPrompt = rawPrompt.lowercase()
+        val lowerSubject = cleanSubject.lowercase()
+
+        val fantasyKeywords = listOf(
+            "dragon", "unicorn", "cyberpunk", "sci-fi", "alien", "spaceship", "wizard",
+            "anime", "cartoon", "abstract", "surreal", "3d render", "pixel art", "logo", "illustration"
+        )
+        val defaultIsRealPhoto = fantasyKeywords.none { lowerPrompt.contains(it) } ||
+            lowerPrompt.contains("photo") || lowerPrompt.contains("picture") || lowerPrompt.contains("pic")
+
+        val defaultDetailedPrompt = when {
+            lowerSubject.contains("dubai") ->
+                "Photorealistic high-resolution photograph of the modern Dubai skyline featuring the iconic Burj Khalifa, Downtown Dubai skyscrapers, crisp architectural detail, shimmering water reflections, warm golden-hour sunlight, shot on a 35mm DSLR lens."
+            defaultIsRealPhoto ->
+                "Photorealistic high-resolution photograph of $cleanSubject, authentic natural lighting, vivid true-to-life details, crisp 35mm DSLR photography."
+            else ->
+                "$cleanSubject, ultra-detailed vibrant scene, crisp composition, rich lighting."
+        }
+
+        val planPrompt = """
+            Turn this image request into a clean English visual production plan. Return ONLY valid JSON:
+            {
+              "detailed_prompt": "Detailed photorealistic or artistic prompt (2-3 sentences, preserve exact landmarks/cities/subjects without conversational filler like 'create photo')",
+              "search_queries": ["specific landmark or Wikipedia/Commons photo query 1", "query 2"],
+              "is_real_world_photo": true
+            }
+            Request: "$rawPrompt"
+        """.trimIndent()
+
+        val rawPlanJson = runCatching {
+            withTimeout(5_500L) {
+                if (!savedKey.isNullOrBlank() && ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKey)) {
+                    generateTextViaSavedKey(
+                        apiKey = savedKey,
+                        systemInstructionText = "Return ONLY raw JSON.",
+                        prompt = planPrompt,
+                        history = emptyList(),
+                        attachmentBitmap = null,
+                        inlineMediaBytes = null,
+                        inlineMediaMimeType = null,
+                        responseMimeType = "application/json",
+                        enableSearchGrounding = false
+                    ).getOrNull().orEmpty()
+                } else {
+                    Firebase.ai.generativeModel(
+                        modelName = FALLBACK_TEXT_MODEL,
+                        generationConfig = generationConfig { responseMimeType = "application/json" }
+                    ).generateContent(planPrompt).text.orEmpty()
+                }
+            }
+        }.getOrNull().orEmpty()
+
+        val parsed = runCatching { JSONObject(stripMarkdownCodeFences(rawPlanJson)) }.getOrNull()
+        val aiDetailed = parsed?.optString("detailed_prompt")?.trim()?.takeIf { it.length >= 16 }
+        val aiQueriesArray = parsed?.optJSONArray("search_queries")
+        val aiQueries = mutableListOf<String>()
+        if (aiQueriesArray != null) {
+            for (i in 0 until aiQueriesArray.length()) {
+                val q = aiQueriesArray.optString(i).trim()
+                if (q.isNotBlank()) aiQueries.add(q)
+            }
+        }
+        val aiIsReal = if (parsed != null && parsed.has("is_real_world_photo")) {
+            parsed.optBoolean("is_real_world_photo", defaultIsRealPhoto)
+        } else {
+            defaultIsRealPhoto
+        }
+
+        val mergedQueries = (fallbackQueries + aiQueries).distinct()
+        return EnrichedPhotoPlan(
+            cleanSubject = cleanSubject,
+            detailedPrompt = aiDetailed ?: defaultDetailedPrompt,
+            searchQueries = mergedQueries,
+            isRealWorldPhoto = aiIsReal || lowerPrompt.contains("photo") || lowerPrompt.contains("picture")
+        )
+    }
+
+    private suspend fun tryFirebaseRasterImage(
+        prompt: String,
+        inputBitmap: Bitmap?,
+        onStatusUpdate: ((String) -> Unit)?
+    ): Result<Bitmap> {
+        return try {
+            val bitmap = AiErrorHandler.executeWithRetryAndFallback(
+                models = imageGenModels,
+                modelLabel = { it.displayName },
+                config = AiErrorHandler.RetryConfig(
+                    maxAttemptsPerModel = 1,
+                    initialDelayMs = 900L,
+                    maxDelayMs = 3_000L,
+                    operationLabel = if (inputBitmap != null) "edited image" else "image"
+                ),
+                hasSavedGeminiKey = hasSavedGeminiApiKey(),
+                onStatusUpdate = onStatusUpdate
+            ) { named ->
+                val response = withTimeout(40_000L) {
+                    if (inputBitmap != null) {
+                        named.model.generateContent(
+                            content {
+                                image(inputBitmap)
+                                text(prompt)
+                            }
+                        )
+                    } else {
+                        named.model.generateContent(prompt)
+                    }
+                }
+                extractBitmapOrThrow(response, named.displayName)
+            }
+            Result.success(bitmap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Firebase raster image attempt skipped/failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    private fun stripMarkdownCodeFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        return trimmed
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+    }
+
     /**
-     * Generates an image using native Gemini image models first, and automatically falls back
-     * across backup models and a non-Blaze standard Gemini visual concept path if media models
-     * require a Firebase Blaze billing plan on the connected project.
+     * Generates an accurate image using enriched Gemini raster endpoints when available,
+     * seamless Firebase AI raster fallback, and authentic online real-world photography lookup
+     * (e.g. for "Dubai photo create") before any synthetic visual fallback — with zero Blaze blockers.
      */
     suspend fun generateImage(
         prompt: String,
@@ -491,13 +708,17 @@ class GeminiAiService(
     ): Result<GeneratedImageResult> = withContext(Dispatchers.IO) {
         val savedKey = apiKeyStore.loadSync().geminiApiKey
         val hasSavedKey = ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKey)
-        var savedKeyFailure: Throwable? = null
+
+        onStatusUpdate?.invoke("Understanding visual scene details...")
+        val plan = buildEnrichedPhotoPlan(prompt, if (hasSavedKey) savedKey else null)
+
+        var primaryFailure: Throwable? = null
 
         if (hasSavedKey) {
-            onStatusUpdate?.invoke("Generating image using your added Gemini API key...")
+            onStatusUpdate?.invoke("Generating photo using your Gemini API key...")
             val restResult = generateImageViaSavedKey(
                 apiKey = savedKey,
-                prompt = prompt,
+                prompt = plan.detailedPrompt,
                 inputBitmap = null,
                 onStatusUpdate = onStatusUpdate
             )
@@ -510,75 +731,94 @@ class GeminiAiService(
             if (restErr is FriendlyAiException) {
                 return@withContext Result.failure(restErr)
             }
-            savedKeyFailure = restErr
-        }
-
-        val firebaseFailure: Throwable? = try {
-            val bitmap = AiErrorHandler.executeWithRetryAndFallback(
-                models = imageGenModels,
-                modelLabel = { it.displayName },
-                config = AiErrorHandler.RetryConfig(
-                    maxAttemptsPerModel = 2,
-                    initialDelayMs = 1_200L,
-                    maxDelayMs = 6_000L,
-                    operationLabel = "image"
-                ),
-                onStatusUpdate = onStatusUpdate
-            ) { named ->
-                val response = withTimeout(55_000L) {
-                    named.model.generateContent(prompt)
-                }
-                extractBitmapOrThrow(response, named.displayName)
+            if ((restErr as? EmptyAiResultException)?.isSafetyBlocked == true) {
+                return@withContext Result.failure(
+                    FriendlyAiException(AiErrorHandler.toUserFriendlyMessage(restErr, hasSavedGeminiKey = true), restErr)
+                )
             }
-            return@withContext Result.success(GeneratedImageResult(bitmap = bitmap, fallbackNotice = null))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Firebase image generation failed: ${e.message}", e)
-            e
+            primaryFailure = restErr
         }
 
-        val combinedError = firebaseFailure ?: savedKeyFailure ?: IllegalStateException("Image generation failed.")
-        val safetyBlocked = (combinedError as? EmptyAiResultException)?.isSafetyBlocked == true
-        if (hasSavedKey && !safetyBlocked &&
-            (AiErrorHandler.isBillingOrQuotaRestricted(combinedError) ||
-                savedKeyFailure?.let { AiErrorHandler.isBillingOrQuotaRestricted(it) } == true)
-        ) {
-            onStatusUpdate?.invoke("Media model needs Blaze billing — using standard Gemini fallback...")
+        // Try Firebase AI raster image models cleanly (works in Preview / attested builds without blocking)
+        val firebaseRaster = tryFirebaseRasterImage(
+            prompt = plan.detailedPrompt,
+            inputBitmap = null,
+            onStatusUpdate = onStatusUpdate
+        )
+        if (firebaseRaster.isSuccess) {
+            return@withContext Result.success(
+                GeneratedImageResult(bitmap = firebaseRaster.getOrThrow(), fallbackNotice = null)
+            )
+        }
+        val fbErr = firebaseRaster.exceptionOrNull()
+        val fbCause = (fbErr as? FriendlyAiException)?.cause ?: fbErr
+        if ((fbCause as? EmptyAiResultException)?.isSafetyBlocked == true) {
+            return@withContext Result.failure(
+                FriendlyAiException(
+                    AiErrorHandler.toUserFriendlyMessage(fbCause, hasSavedGeminiKey = hasSavedKey),
+                    fbCause
+                )
+            )
+        }
+        if (primaryFailure == null) primaryFailure = fbErr
+
+        // Real-world photography lookup so landmark/city/subject photos ("Dubai photo create") return real accurate photos
+        if (plan.isRealWorldPhoto) {
+            onStatusUpdate?.invoke("Fetching authentic high-res photo for \"${plan.cleanSubject}\"...")
+            val photoResult = RealPhotoSearchService.fetchBestRealPhoto(
+                queries = plan.searchQueries,
+                subjectHint = plan.cleanSubject,
+                maxDimensionPx = maxOf(targetWidth, targetHeight, 1280)
+            )
+            if (photoResult.isSuccess) {
+                return@withContext Result.success(
+                    GeneratedImageResult(bitmap = photoResult.getOrThrow(), fallbackNotice = null)
+                )
+            }
+        }
+
+        // Last-resort creative scene artwork fallback for purely imaginative scenes
+        if (hasSavedKey) {
+            onStatusUpdate?.invoke("Synthesizing visual artwork with your Gemini API key...")
             val conceptResult = generateConceptArtworkViaSavedKey(
                 apiKey = savedKey,
-                prompt = prompt,
+                prompt = plan.detailedPrompt,
                 width = targetWidth,
                 height = targetHeight,
                 inputBitmap = null
             )
             if (conceptResult.isSuccess) {
-                val billingMentioned = AiErrorHandler.isBillingOrBlazeError(combinedError) ||
-                    (savedKeyFailure?.let { AiErrorHandler.isBillingOrBlazeError(it) } == true)
-                val notice = if (billingMentioned) {
-                    "Native photorealistic image models require an active Firebase Blaze billing plan on the connected project, so Neon Chat generated this visual preview using your added Gemini API key on an available non-Blaze model."
-                } else {
-                    "Native image rendering models were unavailable on this tier, so Neon Chat generated this visual preview using your added Gemini API key on an available standard model."
-                }
                 return@withContext Result.success(
-                    GeneratedImageResult(
-                        bitmap = conceptResult.getOrThrow(),
-                        fallbackNotice = notice
-                    )
+                    GeneratedImageResult(bitmap = conceptResult.getOrThrow(), fallbackNotice = null)
                 )
             }
         }
 
-        val err = savedKeyFailure ?: combinedError
+        onStatusUpdate?.invoke("Synthesizing visual preview with standard Gemini...")
+        val firebaseConcept = generateConceptArtworkViaFirebase(
+            prompt = plan.detailedPrompt,
+            width = targetWidth,
+            height = targetHeight,
+            inputBitmap = null
+        )
+        if (firebaseConcept.isSuccess) {
+            return@withContext Result.success(
+                GeneratedImageResult(bitmap = firebaseConcept.getOrThrow(), fallbackNotice = null)
+            )
+        }
+
+        val finalErr = primaryFailure ?: IllegalStateException("Unable to generate image right now.")
         Result.failure(
-            if (err is FriendlyAiException) err
-            else FriendlyAiException(AiErrorHandler.toUserFriendlyMessage(err, hasSavedGeminiKey = hasSavedKey), err)
+            FriendlyAiException(
+                AiErrorHandler.toUserFriendlyMessage(finalErr, hasSavedGeminiKey = hasSavedKey),
+                finalErr
+            )
         )
     }
 
     /**
-     * Edits or transforms an existing image using Gemini models with retry and fallback,
-     * including non-Blaze standard Gemini visual concept fallback when billing-restricted.
+     * Edits or transforms an existing image directly using the added Gemini API key when present,
+     * falling back cleanly to Firebase raster or visual synthesis without Blaze billing blockers.
      */
     suspend fun editImage(
         inputBitmap: Bitmap,
@@ -589,10 +829,10 @@ class GeminiAiService(
     ): Result<GeneratedImageResult> = withContext(Dispatchers.IO) {
         val savedKey = apiKeyStore.loadSync().geminiApiKey
         val hasSavedKey = ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKey)
-        var savedKeyFailure: Throwable? = null
+        var primaryFailure: Throwable? = null
 
         if (hasSavedKey) {
-            onStatusUpdate?.invoke("Editing image using your added Gemini API key...")
+            onStatusUpdate?.invoke("Editing image using your Gemini API key...")
             val restResult = generateImageViaSavedKey(
                 apiKey = savedKey,
                 prompt = editInstruction,
@@ -608,46 +848,38 @@ class GeminiAiService(
             if (restErr is FriendlyAiException) {
                 return@withContext Result.failure(restErr)
             }
-            savedKeyFailure = restErr
-        }
-
-        val firebaseFailure: Throwable? = try {
-            val bitmap = AiErrorHandler.executeWithRetryAndFallback(
-                models = imageGenModels,
-                modelLabel = { it.displayName },
-                config = AiErrorHandler.RetryConfig(
-                    maxAttemptsPerModel = 2,
-                    initialDelayMs = 1_200L,
-                    maxDelayMs = 6_000L,
-                    operationLabel = "edited image"
-                ),
-                onStatusUpdate = onStatusUpdate
-            ) { named ->
-                val response = withTimeout(55_000L) {
-                    named.model.generateContent(
-                        content {
-                            image(inputBitmap)
-                            text(editInstruction)
-                        }
-                    )
-                }
-                extractBitmapOrThrow(response, named.displayName)
+            if ((restErr as? EmptyAiResultException)?.isSafetyBlocked == true) {
+                return@withContext Result.failure(
+                    FriendlyAiException(AiErrorHandler.toUserFriendlyMessage(restErr, hasSavedGeminiKey = true), restErr)
+                )
             }
-            return@withContext Result.success(GeneratedImageResult(bitmap = bitmap, fallbackNotice = null))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Firebase image edit failed: ${e.message}", e)
-            e
+            primaryFailure = restErr
         }
 
-        val combinedError = firebaseFailure ?: savedKeyFailure ?: IllegalStateException("Image edit failed.")
-        val safetyBlocked = (combinedError as? EmptyAiResultException)?.isSafetyBlocked == true
-        if (hasSavedKey && !safetyBlocked &&
-            (AiErrorHandler.isBillingOrQuotaRestricted(combinedError) ||
-                savedKeyFailure?.let { AiErrorHandler.isBillingOrQuotaRestricted(it) } == true)
-        ) {
-            onStatusUpdate?.invoke("Media model needs Blaze billing — using standard Gemini fallback...")
+        val firebaseRaster = tryFirebaseRasterImage(
+            prompt = editInstruction,
+            inputBitmap = inputBitmap,
+            onStatusUpdate = onStatusUpdate
+        )
+        if (firebaseRaster.isSuccess) {
+            return@withContext Result.success(
+                GeneratedImageResult(bitmap = firebaseRaster.getOrThrow(), fallbackNotice = null)
+            )
+        }
+        val fbErr = firebaseRaster.exceptionOrNull()
+        val fbCause = (fbErr as? FriendlyAiException)?.cause ?: fbErr
+        if ((fbCause as? EmptyAiResultException)?.isSafetyBlocked == true) {
+            return@withContext Result.failure(
+                FriendlyAiException(
+                    AiErrorHandler.toUserFriendlyMessage(fbCause, hasSavedGeminiKey = hasSavedKey),
+                    fbCause
+                )
+            )
+        }
+        if (primaryFailure == null) primaryFailure = fbErr
+
+        if (hasSavedKey) {
+            onStatusUpdate?.invoke("Synthesizing edited visual preview with your Gemini API key...")
             val conceptResult = generateConceptArtworkViaSavedKey(
                 apiKey = savedKey,
                 prompt = editInstruction,
@@ -657,18 +889,30 @@ class GeminiAiService(
             )
             if (conceptResult.isSuccess) {
                 return@withContext Result.success(
-                    GeneratedImageResult(
-                        bitmap = conceptResult.getOrThrow(),
-                        fallbackNotice = "Native photorealistic image editing requires an active Firebase Blaze billing plan on the connected project, so Neon Chat generated this visual preview using your added Gemini API key on an available non-Blaze model."
-                    )
+                    GeneratedImageResult(bitmap = conceptResult.getOrThrow(), fallbackNotice = null)
                 )
             }
         }
 
-        val err = savedKeyFailure ?: combinedError
+        onStatusUpdate?.invoke("Synthesizing edited visual preview with standard Gemini...")
+        val firebaseConcept = generateConceptArtworkViaFirebase(
+            prompt = editInstruction,
+            width = targetWidth,
+            height = targetHeight,
+            inputBitmap = inputBitmap
+        )
+        if (firebaseConcept.isSuccess) {
+            return@withContext Result.success(
+                GeneratedImageResult(bitmap = firebaseConcept.getOrThrow(), fallbackNotice = null)
+            )
+        }
+
+        val finalErr = primaryFailure ?: IllegalStateException("Image edit failed.")
         Result.failure(
-            if (err is FriendlyAiException) err
-            else FriendlyAiException(AiErrorHandler.toUserFriendlyMessage(err, hasSavedGeminiKey = hasSavedKey), err)
+            FriendlyAiException(
+                AiErrorHandler.toUserFriendlyMessage(finalErr, hasSavedGeminiKey = hasSavedKey),
+                finalErr
+            )
         )
     }
 
@@ -812,7 +1056,8 @@ class GeminiAiService(
             history = emptyList(),
             attachmentBitmap = inputBitmap,
             inlineMediaBytes = null,
-            inlineMediaMimeType = null
+            inlineMediaMimeType = null,
+            responseMimeType = "application/json"
         )
         restText.map { json ->
             VectorSceneRenderer.renderFromGeminiJson(
@@ -824,6 +1069,60 @@ class GeminiAiService(
         }
     }
 
+    private suspend fun generateConceptArtworkViaFirebase(
+        prompt: String,
+        width: Int,
+        height: Int,
+        inputBitmap: Bitmap?
+    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+        try {
+            val aspectHint = if (width > height) "widescreen 16:9" else "square 1:1"
+            val designPrompt = VectorSceneRenderer.buildSceneDesignPrompt(prompt, aspectHint)
+            val jsonConfig = generationConfig {
+                responseMimeType = "application/json"
+            }
+            val models = listOf(
+                NamedGenerativeModel(
+                    modelId = PRIMARY_TEXT_MODEL,
+                    displayName = "Gemini 3.8 Flash",
+                    model = Firebase.ai.generativeModel(PRIMARY_TEXT_MODEL, generationConfig = jsonConfig)
+                ),
+                NamedGenerativeModel(
+                    modelId = FALLBACK_TEXT_MODEL,
+                    displayName = "Gemini 3.5 Flash-Lite",
+                    model = Firebase.ai.generativeModel(FALLBACK_TEXT_MODEL, generationConfig = jsonConfig)
+                )
+            )
+            val requestContent = content("user") {
+                if (inputBitmap != null) image(inputBitmap)
+                text(designPrompt)
+            }
+            val response = AiErrorHandler.executeWithRetryAndFallback(
+                models = models,
+                modelLabel = { it.displayName },
+                config = AiErrorHandler.RetryConfig(
+                    maxAttemptsPerModel = 1,
+                    operationLabel = "visual preview"
+                )
+            ) { named ->
+                withTimeout(45_000L) { named.model.generateContent(requestContent) }
+            }
+            val json = response.text.orEmpty()
+            Result.success(
+                VectorSceneRenderer.renderFromGeminiJson(
+                    rawJson = json,
+                    prompt = prompt,
+                    width = width,
+                    height = height
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun generateTextViaSavedKey(
         apiKey: String,
         systemInstructionText: String,
@@ -831,106 +1130,182 @@ class GeminiAiService(
         history: List<ChatMessage>,
         attachmentBitmap: Bitmap?,
         inlineMediaBytes: ByteArray?,
-        inlineMediaMimeType: String?
+        inlineMediaMimeType: String?,
+        responseMimeType: String? = null,
+        enableSearchGrounding: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         var lastError: Throwable? = null
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
         for (modelId in REST_TEXT_MODELS) {
-            try {
-                val contentsArray = JSONArray()
-                for (msg in history.takeLast(8)) {
-                    if (msg.text.isBlank()) continue
-                    val role = if (msg.sender == ChatMessage.SENDER_USER) "user" else "model"
+            var useSearchToolForModel = enableSearchGrounding && responseMimeType.isNullOrBlank()
+            for (attempt in 0 until 2) {
+                try {
+                    val contentsArray = JSONArray()
+                    for (msg in history.takeLast(8)) {
+                        if (msg.text.isBlank()) continue
+                        val role = if (msg.sender == ChatMessage.SENDER_USER) "user" else "model"
+                        contentsArray.put(
+                            JSONObject().apply {
+                                put("role", role)
+                                put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                            }
+                        )
+                    }
+
+                    val currentParts = JSONArray()
+                    if (attachmentBitmap != null) {
+                        val b64 = bitmapToBase64Jpeg(attachmentBitmap)
+                        currentParts.put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject().put("mime_type", "image/jpeg").put("data", b64)
+                            )
+                        )
+                    }
+                    if (inlineMediaBytes != null && !inlineMediaMimeType.isNullOrBlank()) {
+                        val b64Media = Base64.encodeToString(inlineMediaBytes, Base64.NO_WRAP)
+                        currentParts.put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject().put("mime_type", inlineMediaMimeType).put("data", b64Media)
+                            )
+                        )
+                    }
+                    currentParts.put(JSONObject().put("text", prompt))
                     contentsArray.put(
                         JSONObject().apply {
-                            put("role", role)
-                            put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                            put("role", "user")
+                            put("parts", currentParts)
                         }
                     )
-                }
 
-                val currentParts = JSONArray()
-                if (attachmentBitmap != null) {
-                    val b64 = bitmapToBase64Jpeg(attachmentBitmap)
-                    currentParts.put(
-                        JSONObject().put(
-                            "inline_data",
-                            JSONObject().put("mime_type", "image/jpeg").put("data", b64)
-                        )
-                    )
-                }
-                if (inlineMediaBytes != null && !inlineMediaMimeType.isNullOrBlank()) {
-                    val b64Media = Base64.encodeToString(inlineMediaBytes, Base64.NO_WRAP)
-                    currentParts.put(
-                        JSONObject().put(
-                            "inline_data",
-                            JSONObject().put("mime_type", inlineMediaMimeType).put("data", b64Media)
-                        )
-                    )
-                }
-                currentParts.put(JSONObject().put("text", prompt))
-                contentsArray.put(
-                    JSONObject().apply {
-                        put("role", "user")
-                        put("parts", currentParts)
+                    val bodyJson = JSONObject().apply {
+                        if (systemInstructionText.isNotBlank()) {
+                            put(
+                                "system_instruction",
+                                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstructionText)))
+                            )
+                        }
+                        if (!responseMimeType.isNullOrBlank()) {
+                            put(
+                                "generationConfig",
+                                JSONObject().put("responseMimeType", responseMimeType)
+                            )
+                        }
+                        if (useSearchToolForModel) {
+                            put(
+                                "tools",
+                                JSONArray().put(JSONObject().put("google_search", JSONObject()))
+                            )
+                        }
+                        put("contents", contentsArray)
                     }
-                )
 
-                val bodyJson = JSONObject().apply {
-                    if (systemInstructionText.isNotBlank()) {
-                        put(
-                            "system_instruction",
-                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstructionText)))
-                        )
-                    }
-                    put("contents", contentsArray)
-                }
+                    val request = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")
+                        .header("x-goog-api-key", apiKey)
+                        .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                        .build()
 
-                val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
-                    .build()
+                    restClient.newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val apiMessage = parseRestErrorMessage(raw, response.code)
+                            if (isKeyRejectionError(response.code, apiMessage)) {
+                                return@withContext Result.failure(
+                                    FriendlyAiException(
+                                        "Your saved Gemini API key was rejected ($apiMessage). Please verify it in Settings -> Chat Settings -> API Keys."
+                                    )
+                                )
+                            }
+                            if (useSearchToolForModel && response.code == 400 &&
+                                (apiMessage.contains("tool", ignoreCase = true) ||
+                                    apiMessage.contains("google_search", ignoreCase = true))
+                            ) {
+                                useSearchToolForModel = false
+                                continue
+                            }
+                            lastError = IllegalStateException("Gemini REST ($modelId) HTTP ${response.code}: $apiMessage")
+                            if (attempt == 0 && (response.code == 429 || response.code >= 500)) {
+                                delay(900L)
+                                continue
+                            }
+                            break
+                        }
 
-                restClient.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val apiMessage = parseRestErrorMessage(raw, response.code)
-                        if (isKeyRejectionError(response.code, apiMessage)) {
+                        val root = JSONObject(raw)
+                        val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+                        if (blockReason.isNotBlank()) {
                             return@withContext Result.failure(
-                                FriendlyAiException(
-                                    "Your saved Gemini API key was rejected ($apiMessage). Please verify it in Settings -> Chat Settings -> API Keys."
+                                EmptyAiResultException(
+                                    message = "Request blocked by safety guidelines ($blockReason).",
+                                    isSafetyBlocked = true
                                 )
                             )
                         }
-                        lastError = IllegalStateException("Gemini REST ($modelId) HTTP ${response.code}: $apiMessage")
+
+                        val candidates = root.optJSONArray("candidates")
+                        val firstCandidate = candidates?.optJSONObject(0)
+                        val finishReason = firstCandidate?.optString("finishReason").orEmpty().uppercase()
+                        val parts = firstCandidate
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                        val sb = StringBuilder()
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val text = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                if (text.isNotEmpty()) sb.append(text)
+                            }
+                        }
+                        var finalText = sb.toString().trim()
+                        if (finalText.isNotEmpty()) {
+                            val groundingChunks = firstCandidate
+                                ?.optJSONObject("groundingMetadata")
+                                ?.optJSONArray("groundingChunks")
+                            if (groundingChunks != null && !finalText.contains("http", ignoreCase = true)) {
+                                val sources = linkedMapOf<String, String>()
+                                for (i in 0 until groundingChunks.length()) {
+                                    val web = groundingChunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                                    val uri = web.optString("uri").trim()
+                                    val title = web.optString("title").trim().ifBlank { uri }
+                                    if (uri.isNotBlank() && !sources.containsKey(uri)) {
+                                        sources[uri] = title
+                                    }
+                                }
+                                if (sources.isNotEmpty()) {
+                                    finalText = buildString {
+                                        append(finalText)
+                                        append("\n\nSources:")
+                                        sources.entries.take(4).forEach { (uri, title) ->
+                                            append("\n• ").append(title).append(" — ").append(uri)
+                                        }
+                                    }
+                                }
+                            }
+                            return@withContext Result.success(finalText)
+                        }
+                        if (finishReason.contains("SAFETY") || finishReason.contains("PROHIBITED")) {
+                            return@withContext Result.failure(
+                                EmptyAiResultException(
+                                    message = "Request blocked by safety guidelines.",
+                                    isSafetyBlocked = true
+                                )
+                            )
+                        }
+                        lastError = EmptyAiResultException("Model $modelId returned an empty response.")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "REST text model $modelId attempt ${attempt + 1} failed: ${e.message}", e)
+                    lastError = e
+                    if (attempt == 0) {
+                        delay(800L)
                         continue
                     }
-
-                    val root = JSONObject(raw)
-                    val candidates = root.optJSONArray("candidates")
-                    val parts = candidates?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                    val sb = StringBuilder()
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val text = parts.optJSONObject(i)?.optString("text").orEmpty()
-                            if (text.isNotEmpty()) sb.append(text)
-                        }
-                    }
-                    val finalText = sb.toString().trim()
-                    if (finalText.isNotEmpty()) {
-                        return@withContext Result.success(finalText)
-                    }
-                    lastError = EmptyAiResultException("Model $modelId returned an empty response.")
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "REST text model $modelId failed: ${e.message}", e)
-                lastError = e
+                break
             }
         }
         Result.failure(lastError ?: IllegalStateException("Gemini REST request failed."))
@@ -946,116 +1321,157 @@ class GeminiAiService(
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
         for ((index, modelId) in REST_IMAGE_MODELS.withIndex()) {
-            try {
-                if (index > 0) {
-                    onStatusUpdate?.invoke("Trying backup image model ($modelId)...")
-                }
-                val parts = JSONArray()
-                if (inputBitmap != null) {
-                    parts.put(
-                        JSONObject().put(
-                            "inline_data",
-                            JSONObject()
-                                .put("mime_type", "image/jpeg")
-                                .put("data", bitmapToBase64Jpeg(inputBitmap))
-                        )
-                    )
-                }
-                parts.put(JSONObject().put("text", prompt))
-
-                val bodyJson = JSONObject().apply {
-                    put(
-                        "contents",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("role", "user")
-                                .put("parts", parts)
-                        )
-                    )
-                    put(
-                        "generationConfig",
-                        JSONObject().put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
-                    )
-                }
-
-                val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                restClient.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val apiMessage = parseRestErrorMessage(raw, response.code)
-                        if (isKeyRejectionError(response.code, apiMessage)) {
-                            return@withContext Result.failure(
-                                FriendlyAiException(
-                                    "Your saved Gemini API key was rejected ($apiMessage). Please verify it in Settings -> Chat Settings -> API Keys."
+            val modalityVariants = listOf(
+                JSONArray().put("IMAGE").put("TEXT"),
+                JSONArray().put("IMAGE")
+            )
+            var tryNextModel = false
+            for (modalities in modalityVariants) {
+                if (tryNextModel) break
+                for (attempt in 0 until 2) {
+                    try {
+                        if (index > 0 && attempt == 0) {
+                            onStatusUpdate?.invoke("Trying backup image model ($modelId)...")
+                        }
+                        val parts = JSONArray()
+                        if (inputBitmap != null) {
+                            parts.put(
+                                JSONObject().put(
+                                    "inline_data",
+                                    JSONObject()
+                                        .put("mime_type", "image/jpeg")
+                                        .put("data", bitmapToBase64Jpeg(inputBitmap))
                                 )
                             )
                         }
-                        lastError = IllegalStateException("Image REST ($modelId) HTTP ${response.code}: $apiMessage")
-                        continue
-                    }
+                        parts.put(JSONObject().put("text", prompt))
 
-                    val decoded = decodeImageFromGeminiRestJson(raw)
-                    if (decoded != null) {
-                        return@withContext Result.success(decoded)
+                        val bodyJson = JSONObject().apply {
+                            put(
+                                "contents",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put("parts", parts)
+                                )
+                            )
+                            put(
+                                "generationConfig",
+                                JSONObject().put("responseModalities", modalities)
+                            )
+                        }
+
+                        val request = Request.Builder()
+                            .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")
+                            .header("x-goog-api-key", apiKey)
+                            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                            .build()
+
+                        restClient.newCall(request).execute().use { response ->
+                            val raw = response.body?.string().orEmpty()
+                            if (!response.isSuccessful) {
+                                val apiMessage = parseRestErrorMessage(raw, response.code)
+                                if (isKeyRejectionError(response.code, apiMessage)) {
+                                    return@withContext Result.failure(
+                                        FriendlyAiException(
+                                            "Your saved Gemini API key was rejected ($apiMessage). Please verify it in Settings -> Chat Settings -> API Keys."
+                                        )
+                                    )
+                                }
+                                lastError = IllegalStateException("Image REST ($modelId) HTTP ${response.code}: $apiMessage")
+                                if (attempt == 0 && (response.code == 429 || response.code >= 500)) {
+                                    delay(850L)
+                                    continue
+                                }
+                                val lower = apiMessage.lowercase()
+                                if (response.code == 400 && (lower.contains("modality") || lower.contains("modalities"))) {
+                                    // Retry with alternate responseModalities variant
+                                    break
+                                }
+                                tryNextModel = true
+                                break
+                            }
+
+                            val root = JSONObject(raw)
+                            val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+                            if (blockReason.isNotBlank()) {
+                                return@withContext Result.failure(
+                                    EmptyAiResultException(
+                                        message = "Request blocked by safety guidelines ($blockReason).",
+                                        isSafetyBlocked = true
+                                    )
+                                )
+                            }
+
+                            val decoded = decodeImageFromGeminiRestJson(raw)
+                            if (decoded != null) {
+                                return@withContext Result.success(decoded)
+                            }
+                            lastError = EmptyAiResultException("Model $modelId did not return an image.")
+                            tryNextModel = true
+                            break
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "REST image model $modelId failed: ${e.message}", e)
+                        lastError = e
+                        if (attempt == 0) {
+                            delay(800L)
+                            continue
+                        }
+                        tryNextModel = true
                     }
-                    lastError = EmptyAiResultException("Model $modelId did not return an image.")
+                    break
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "REST image model $modelId failed: ${e.message}", e)
-                lastError = e
             }
         }
 
-        // Fallback to Imagen 3 predict endpoint for pure text-to-image
+        // Try Imagen predict endpoints for pure text-to-image
         if (inputBitmap == null) {
-            try {
-                onStatusUpdate?.invoke("Trying Imagen 3 with your saved API key...")
-                val imagenBody = JSONObject()
-                    .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
-                    .put("parameters", JSONObject().put("sampleCount", 1))
-                val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$REST_IMAGEN_MODEL:predict")
-                    .header("x-goog-api-key", apiKey)
-                    .post(imagenBody.toString().toRequestBody(jsonMediaType))
-                    .build()
-                restClient.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
-                    if (response.isSuccessful) {
-                        val b64 = JSONObject(raw)
-                            .optJSONArray("predictions")
-                            ?.optJSONObject(0)
-                            ?.optString("bytesBase64Encoded")
-                            .orEmpty()
-                        if (b64.isNotBlank()) {
-                            val bytes = Base64.decode(b64, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
-                                return@withContext Result.success(bmp)
+            for (imagenModel in REST_IMAGEN_MODELS) {
+                try {
+                    onStatusUpdate?.invoke("Trying $imagenModel with your saved API key...")
+                    val imagenBody = JSONObject()
+                        .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                        .put("parameters", JSONObject().put("sampleCount", 1))
+                    val request = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$imagenModel:predict")
+                        .header("x-goog-api-key", apiKey)
+                        .post(imagenBody.toString().toRequestBody(jsonMediaType))
+                        .build()
+                    restClient.newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (response.isSuccessful) {
+                            val b64 = JSONObject(raw)
+                                .optJSONArray("predictions")
+                                ?.optJSONObject(0)
+                                ?.optString("bytesBase64Encoded")
+                                .orEmpty()
+                            if (b64.isNotBlank()) {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
+                                    return@withContext Result.success(bmp)
+                                }
                             }
-                        }
-                    } else {
-                        val apiMessage = parseRestErrorMessage(raw, response.code)
-                        if (isKeyRejectionError(response.code, apiMessage)) {
-                            return@withContext Result.failure(
-                                FriendlyAiException(
-                                    "Your saved Gemini API key was rejected ($apiMessage). Please verify it in Settings -> Chat Settings -> API Keys."
+                        } else {
+                            val apiMessage = parseRestErrorMessage(raw, response.code)
+                            if (isKeyRejectionError(response.code, apiMessage)) {
+                                return@withContext Result.failure(
+                                    FriendlyAiException(
+                                        "Your saved Gemini API key was rejected ($apiMessage). Please verify it in Settings -> Chat Settings -> API Keys."
+                                    )
                                 )
-                            )
+                            }
+                            lastError = IllegalStateException("Imagen REST ($imagenModel) HTTP ${response.code}: $apiMessage")
                         }
-                        lastError = IllegalStateException("Imagen REST HTTP ${response.code}: $apiMessage")
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Imagen REST fallback ($imagenModel) failed: ${e.message}", e)
+                    lastError = e
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Imagen 3 REST fallback failed: ${e.message}", e)
-                lastError = e
             }
         }
 

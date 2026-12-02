@@ -56,14 +56,29 @@ class ApiKeyPreferencesStore(context: Context) {
     val config: StateFlow<ApiKeyConfig> = _config.asStateFlow()
 
     fun loadSync(): ApiKeyConfig {
-        val savedGemini = normalizeKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        val prefsGemini = normalizeKey(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+        val resolvedGemini = if (isLikelyValidGeminiKey(prefsGemini)) {
+            prefsGemini
+        } else {
+            val envGemini = normalizeKey(
+                readBuildConfigField("GEMINI_API_KEY").ifBlank { readBuildConfigField("GOOGLE_API_KEY") }
+            )
+            if (isLikelyValidGeminiKey(envGemini)) envGemini else ""
+        }
         val savedMusic = normalizeKey(prefs.getString(KEY_MUSIC_API_KEY, "").orEmpty())
         val savedMusicUrl = prefs.getString(KEY_MUSIC_API_URL, "").orEmpty().trim()
         return ApiKeyConfig(
-            geminiApiKey = savedGemini,
+            geminiApiKey = resolvedGemini,
             musicApiKey = savedMusic,
             musicApiUrl = savedMusicUrl
         )
+    }
+
+    private fun readBuildConfigField(fieldName: String): String {
+        return runCatching {
+            val field = BuildConfig::class.java.getField(fieldName)
+            (field.get(null) as? String).orEmpty()
+        }.getOrDefault("")
     }
 
     fun getCurrentConfig(): ApiKeyConfig = _config.value
@@ -147,7 +162,11 @@ class ApiKeyPreferencesStore(context: Context) {
         )
 
         fun normalizeKey(raw: String): String {
-            var value = raw.trim()
+            var value = raw
+                .replace("\u200B", "")
+                .replace("\uFEFF", "")
+                .replace("\u00A0", " ")
+                .trim()
                 .replace("\r", "")
                 .replace("\n", "")
                 .trim('"', '\'')
