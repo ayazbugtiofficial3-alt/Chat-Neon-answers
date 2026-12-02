@@ -7,8 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.model.CodexConnection
-import com.example.model.ReferencePhotoItem
+import com.example.model.AiVoiceOption
 import com.example.model.UserSettingsState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -25,6 +24,8 @@ class UserSettingsStore(private val context: Context) {
     }
 
     private fun voiceModelKey(uid: String?) = stringPreferencesKey("${scopePrefix(uid)}_voice_model")
+    private fun selectedVoiceIdKey(uid: String?) = stringPreferencesKey("${scopePrefix(uid)}_selected_voice_id")
+    private fun voiceLanguageKey(uid: String?) = stringPreferencesKey("${scopePrefix(uid)}_voice_lang_tag")
     private fun bgConvKey(uid: String?) = booleanPreferencesKey("${scopePrefix(uid)}_bg_conv")
     private fun defaultAssistantKey(uid: String?) = booleanPreferencesKey("${scopePrefix(uid)}_default_assistant")
     private fun dictationHistoryKey(uid: String?) = booleanPreferencesKey("${scopePrefix(uid)}_dictation_history")
@@ -39,14 +40,20 @@ class UserSettingsStore(private val context: Context) {
     suspend fun getSettings(userId: String?): UserSettingsState {
         val prefs = context.userSettingsDataStore.data.map { it }.first()
         val cleanUid = userId ?: "guest"
+        val storedVoiceId = AiVoiceOption.fromId(prefs[selectedVoiceIdKey(userId)]).id
 
         return UserSettingsState(
             userId = cleanUid,
             voiceModel = prefs[voiceModelKey(userId)] ?: "Live",
+            selectedVoiceId = storedVoiceId,
+            voiceLanguageTag = prefs[voiceLanguageKey(userId)] ?: "Auto-detect",
+            backgroundConversationsEnabled = prefs[bgConvKey(userId)] ?: false,
             backgroundConversations = prefs[bgConvKey(userId)] ?: false,
             useAsDefaultAssistant = prefs[defaultAssistantKey(userId)] ?: false,
             dictationHistoryEnabled = prefs[dictationHistoryKey(userId)] ?: true,
+            codexThreadsOptionId = prefs[codexSidebarKey(userId)] ?: "Show All",
             codexThreadsSidebar = prefs[codexSidebarKey(userId)] ?: "Show All",
+            codexFollowUpBehaviorId = prefs[followUpKey(userId)] ?: "Steer",
             followUpBehavior = prefs[followUpKey(userId)] ?: "Steer",
             visualAnswersEnabled = prefs[visualAnswersKey(userId)] ?: true,
             homepageSuggestionsEnabled = prefs[homepageSuggKey(userId)] ?: true,
@@ -59,6 +66,8 @@ class UserSettingsStore(private val context: Context) {
     suspend fun saveSettings(userId: String?, state: UserSettingsState) {
         context.userSettingsDataStore.edit { prefs ->
             prefs[voiceModelKey(userId)] = state.voiceModel
+            prefs[selectedVoiceIdKey(userId)] = AiVoiceOption.fromId(state.selectedVoiceId).id
+            prefs[voiceLanguageKey(userId)] = state.voiceLanguageTag
             prefs[bgConvKey(userId)] = state.backgroundConversations
             prefs[defaultAssistantKey(userId)] = state.useAsDefaultAssistant
             prefs[dictationHistoryKey(userId)] = state.dictationHistoryEnabled

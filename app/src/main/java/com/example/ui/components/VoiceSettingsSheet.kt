@@ -204,9 +204,13 @@ fun VoiceSettingsSheet(
                         isSavedActive = isSavedActive,
                         isPreviewing = isPreviewingThis,
                         mainActionColor = mainActionColor,
-                        onSelect = { selectedDraftVoice = voice },
+                        onSelect = {
+                            selectedDraftVoice = voice
+                            onSaveVoice(voice, draftAutoSpeak, draftConsent)
+                        },
                         onPlayPreview = {
                             selectedDraftVoice = voice
+                            onSaveVoice(voice, draftAutoSpeak, draftConsent)
                             onPreviewVoice(voice)
                         },
                         onSaveVoice = {

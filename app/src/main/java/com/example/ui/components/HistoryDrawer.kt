@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +75,8 @@ fun HistoryDrawerContent(
     currentUser: FirebaseUser?,
     userProfile: UserProfile? = null,
     isGuest: Boolean,
+    isAuthBusy: Boolean = false,
+    authErrorMessage: String? = null,
     selectedVoice: AiVoiceOption,
     themeColorPreference: ThemeColorPreference = ThemeColorPreference.DEFAULT,
     onSelectConversation: (Conversation) -> Unit,
@@ -336,22 +339,23 @@ fun HistoryDrawerContent(
                             AsyncImage(
                                 model = resolvedPhoto,
                                 contentDescription = "User",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                             )
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    .background(Brush.linearGradient(listOf(NeonBlue, NeonPurple))),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Person,
                                     contentDescription = "User",
-                                    tint = palette.textSecondary,
+                                    tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -399,20 +403,43 @@ fun HistoryDrawerContent(
                     }
                 }
             } else {
+                val guestPhoto = userProfile?.photoUrl?.takeIf { it.isNotBlank() }
+                val guestName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: "Guest Session"
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Guest Session",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "Sign in with Google to sync across devices",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (!guestPhoto.isNullOrBlank()) {
+                            AsyncImage(
+                                model = guestPhoto,
+                                contentDescription = "Guest Avatar",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = guestName,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Sign in with Google to sync across devices",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
                         onClick = onSignInWithGoogle,
+                        enabled = !isAuthBusy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = signInBtnColor.containerColor,
                             contentColor = signInBtnColor.contentColor
@@ -427,13 +454,39 @@ fun HistoryDrawerContent(
                             .fillMaxWidth()
                             .testTag("drawer_signin_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Login,
-                            contentDescription = "Google Sign-In",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "Sign in with Google")
+                        if (isAuthBusy) {
+                            CircularProgressIndicator(
+                                color = signInBtnColor.contentColor,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = "Opening Google...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Login,
+                                contentDescription = "Google Sign-In",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = "Sign in with Google")
+                        }
+                    }
+                    if (!authErrorMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.errorSurface,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, palette.errorBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = authErrorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.errorContent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -51,11 +51,15 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -159,6 +163,13 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(uiState.authSuccessNotice) {
+        val notice = uiState.authSuccessNotice
+        if (!notice.isNullOrBlank()) {
+            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+        }
+    }
+
     // Zero-permission Android Photo Picker for Images
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -235,6 +246,8 @@ fun ChatScreen(
                 currentUser = uiState.currentUser,
                 userProfile = uiState.userProfile,
                 isGuest = uiState.isGuest,
+                isAuthBusy = uiState.isAuthBusy,
+                authErrorMessage = uiState.authErrorMessage,
                 selectedVoice = uiState.selectedVoice,
                 themeColorPreference = uiState.themeColorPreference,
                 onSelectConversation = { conv ->
@@ -257,10 +270,10 @@ fun ChatScreen(
                 },
                 onOpenSettingsHub = {
                     scope.launch { drawerState.close() }
-                    viewModel.setSettingsHubOpen(true)
+                    viewModel.openSettingsHub(null)
                 },
                 onSignInWithGoogle = {
-                    viewModel.signInWithGoogle()
+                    viewModel.signInWithGoogle(context)
                 },
                 onSignOut = {
                     viewModel.signOut()
@@ -325,7 +338,7 @@ fun ChatScreen(
                             viewModel.setHistoryDrawerOpen(true)
                         },
                         onOpenSettingsHub = {
-                            viewModel.setSettingsHubOpen(true)
+                            viewModel.openSettingsHub(null)
                         },
                         onVipClick = {
                             showVipDialog = true
@@ -414,7 +427,11 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxSize()
                     ) { _ ->
                         if (uiState.messages.isEmpty() && !uiState.isGenerating) {
-                            NeonHeroEmptyState()
+                            NeonHeroEmptyState(
+                                isGuest = uiState.isGuest,
+                                isAuthBusy = uiState.isAuthBusy,
+                                onSignInWithGoogle = { viewModel.signInWithGoogle(context) }
+                            )
                         } else {
                             LazyColumn(
                                 state = listState,
@@ -482,6 +499,7 @@ fun ChatScreen(
                                             streamingChunk = uiState.streamingChunk,
                                             composerMode = uiState.composerMode,
                                             isGeneratingImage = uiState.isGeneratingImage,
+                                            isGeneratingVideo = uiState.isGeneratingVideo,
                                             retryStatus = uiState.retryStatus,
                                             onStop = { viewModel.stopGeneration() }
                                         )
@@ -563,6 +581,27 @@ fun ChatScreen(
                                         color = palette.textPrimary,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    val showApiKeyShortcut = (!uiState.hasGeminiApiKey && (
+                                        friendlyText.contains("api", ignoreCase = true) ||
+                                            friendlyText.contains("key", ignoreCase = true) ||
+                                            friendlyText.contains("403", ignoreCase = true)
+                                        )) || friendlyText.contains("was rejected", ignoreCase = true)
+                                    if (showApiKeyShortcut) {
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.clearError()
+                                                viewModel.openSettingsHub(SettingsSection.CHAT_SETTINGS)
+                                            },
+                                            modifier = Modifier.testTag("error_api_keys_button")
+                                        ) {
+                                            Text(
+                                                text = "API Keys",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = NeonCyan,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
                                     if (uiState.messages.any { it.isUser } && !uiState.isGenerating) {
                                         TextButton(
                                             onClick = {
@@ -811,6 +850,8 @@ fun ChatScreen(
             userProfile = uiState.userProfile,
             isGuest = uiState.isGuest,
             isAuthBusy = uiState.isAuthBusy,
+            authErrorMessage = uiState.authErrorMessage,
+            authSuccessNotice = uiState.authSuccessNotice,
             searchGroundingEnabled = uiState.searchGroundingEnabled,
             selectedVoice = uiState.selectedVoice,
             autoSpeakResponses = uiState.autoSpeakResponses,
@@ -826,8 +867,9 @@ fun ChatScreen(
                 viewModel.clearProfileMessages()
                 showEditProfile = true
             },
-            onSignInWithGoogle = { viewModel.signInWithGoogle() },
+            onSignInWithGoogle = { viewModel.signInWithGoogle(context) },
             onSignOut = { viewModel.signOut() },
+            onDismissAuthNotice = { viewModel.clearAuthMessages() },
             onToggleGrounding = { viewModel.toggleSearchGrounding() },
             onOpenVoiceSettings = { viewModel.openVoiceSettings() },
             onSelectLanguage = { lang -> viewModel.setSpeechLanguage(lang) },
@@ -846,10 +888,11 @@ fun ChatScreen(
             currentUser = uiState.currentUser,
             userProfile = uiState.userProfile,
             isGuest = uiState.isGuest,
+            isAuthBusy = uiState.isAuthBusy,
             isSaving = uiState.isSavingProfile,
             errorMessage = uiState.profileErrorMessage,
             themeColorPreference = uiState.themeColorPreference,
-            onSignInWithGoogle = { viewModel.signInWithGoogle() },
+            onSignInWithGoogle = { viewModel.signInWithGoogle(context) },
             onSaveChanges = { displayName, pickedPhotoUri ->
                 viewModel.saveUserProfile(displayName, pickedPhotoUri) {
                     Toast.makeText(context, "Profile changes saved!", Toast.LENGTH_SHORT).show()
@@ -891,8 +934,11 @@ fun ChatScreen(
         MakeMusicSheet(
             uiState = uiState.musicGenUiState,
             isMusicConfigured = uiState.isMusicConfigured,
+            savedMusicApiKeyMasked = uiState.maskedMusicApiKey,
+            apiKeyError = uiState.apiKeyErrorMessage,
             mainActionColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.MAIN_ACTION_BUTTONS),
             onDismiss = { viewModel.closeMusicSheet() },
+            onSaveMusicApiKey = { key -> viewModel.saveMusicApiKey(key) },
             onGenerateMusic = { prompt -> viewModel.generateMusic(prompt) },
             onShareToChat = { track -> viewModel.shareMusicToChat(track) },
             onSaveTrack = { track -> viewModel.saveMusicTrack(track) }
@@ -908,19 +954,34 @@ fun ChatScreen(
             autoSpeakResponses = uiState.autoSpeakResponses,
             selectedLanguage = uiState.selectedSpeechLanguage,
             themeColorPreference = uiState.themeColorPreference,
+            hasGeminiApiKey = uiState.hasGeminiApiKey,
+            maskedGeminiApiKey = uiState.maskedGeminiApiKey,
+            hasMusicApiKey = uiState.hasMusicApiKey,
+            maskedMusicApiKey = uiState.maskedMusicApiKey,
+            apiKeyStatusMessage = uiState.apiKeyStatusMessage,
+            apiKeyErrorMessage = uiState.apiKeyErrorMessage,
+            initialSection = uiState.settingsHubInitialSection,
             onBack = { viewModel.setSettingsHubOpen(false) },
             onUpdateUserSettings = { viewModel.updateUserSettings(it) },
             onSelectAppTheme = { viewModel.setAppThemeMode(it) },
             onSelectVoice = { viewModel.saveVoicePreference(it) },
             onSelectLanguage = { viewModel.setSpeechLanguage(it) },
             onSelectButtonColor = { target, choice -> viewModel.updateButtonColor(target, choice) },
-            onResetColors = { viewModel.resetButtonColorsToDefault() }
+            onResetColors = { viewModel.resetButtonColorsToDefault() },
+            onSaveGeminiApiKey = { viewModel.saveGeminiApiKey(it) },
+            onClearGeminiApiKey = { viewModel.clearGeminiApiKey() },
+            onSaveMusicApiKey = { viewModel.saveMusicApiKey(it) },
+            onClearMusicApiKey = { viewModel.clearMusicApiKey() }
         )
     }
 }
 
 @Composable
-private fun NeonHeroEmptyState() {
+private fun NeonHeroEmptyState(
+    isGuest: Boolean,
+    isAuthBusy: Boolean,
+    onSignInWithGoogle: () -> Unit
+) {
     val palette = NeonTheme.palette
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1020,5 +1081,46 @@ private fun NeonHeroEmptyState() {
             color = palette.textSecondary,
             textAlign = TextAlign.Center
         )
+
+        if (isGuest) {
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = onSignInWithGoogle,
+                enabled = !isAuthBusy,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.surfaceElevated,
+                    contentColor = palette.textPrimary
+                ),
+                border = BorderStroke(1.dp, NeonBlue.copy(alpha = 0.4f)),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.testTag("hero_signin_button")
+            ) {
+                if (isAuthBusy) {
+                    CircularProgressIndicator(
+                        color = NeonBlue,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Opening Google Sign-In...",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Login,
+                        contentDescription = "Sign in with Google",
+                        tint = NeonBlue,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Sign in with Google",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+        }
     }
 }

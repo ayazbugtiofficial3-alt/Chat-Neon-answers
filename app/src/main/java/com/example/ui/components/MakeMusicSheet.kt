@@ -23,16 +23,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +45,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,6 +65,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.model.ButtonColorChoice
 import com.example.model.ButtonColorTarget
@@ -68,6 +75,7 @@ import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.NeonTheme
+import com.example.ui.theme.SuccessGreen
 import com.example.ui.viewmodel.MusicGenUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,8 +85,11 @@ import kotlinx.coroutines.launch
 fun MakeMusicSheet(
     uiState: MusicGenUiState,
     isMusicConfigured: Boolean,
+    savedMusicApiKeyMasked: String = "",
+    apiKeyError: String? = null,
     mainActionColor: ButtonColorChoice = ButtonColorTarget.MAIN_ACTION_BUTTONS.defaultChoice,
     onDismiss: () -> Unit,
+    onSaveMusicApiKey: (String) -> Unit = {},
     onGenerateMusic: (String) -> Unit,
     onShareToChat: (GeneratedMusicTrack) -> Unit,
     onSaveTrack: suspend (GeneratedMusicTrack) -> Boolean
@@ -88,6 +99,9 @@ fun MakeMusicSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var prompt by remember { mutableStateOf("") }
+    var keyInput by remember { mutableStateOf("") }
+    var showKeyEditor by remember(isMusicConfigured) { mutableStateOf(!isMusicConfigured) }
+    var revealKey by remember { mutableStateOf(false) }
 
     val quickMoods = listOf(
         "Lo-fi chill beat with warm Rhodes piano",
@@ -128,7 +142,7 @@ fun MakeMusicSheet(
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "AI Music Studio",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -140,38 +154,128 @@ fun MakeMusicSheet(
                         color = palette.textSecondary
                     )
                 }
+                if (isMusicConfigured) {
+                    TextButton(
+                        onClick = { showKeyEditor = !showKeyEditor },
+                        modifier = Modifier.testTag("toggle_music_key_editor")
+                    ) {
+                        Text(
+                            text = if (showKeyEditor) "Hide Key" else "API Key ✓",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = SuccessGreen
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Honest API configuration notice if MUSIC_API_KEY / server URL is not configured
-            if (!isMusicConfigured) {
+            // Interactive Music API Key Entry / Status Card
+            if (showKeyEditor || !isMusicConfigured) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = palette.tintedAccentSurface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, NeonPurple.copy(alpha = 0.25f)),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, NeonPurple.copy(alpha = 0.28f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
                         .testTag("music_not_configured_banner")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = "Configuration Required",
-                            tint = NeonPurple,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "AI Music API is not configured yet. Add your MUSIC_API_KEY (or server-side MUSIC_API_URL) in the AI Studio Secrets panel to compose and download tracks.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textPrimary
-                        )
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = "Music API Key",
+                                tint = NeonPurple,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isMusicConfigured) {
+                                    "Music API Key Active (${savedMusicApiKeyMasked.ifBlank { "Configured" }})"
+                                } else {
+                                    "Add Music API Key (Hugging Face Token)"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = palette.textPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = keyInput,
+                                onValueChange = { keyInput = it },
+                                singleLine = true,
+                                label = { Text("Music API Token (e.g. hf_...)") },
+                                visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { revealKey = !revealKey }) {
+                                        Icon(
+                                            imageVector = if (revealKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (revealKey) "Hide key" else "Show key"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("music_api_key_input")
+                            )
+                            Button(
+                                onClick = {
+                                    onSaveMusicApiKey(keyInput)
+                                    keyInput = ""
+                                    showKeyEditor = false
+                                },
+                                enabled = keyInput.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = mainActionColor.containerColor,
+                                    contentColor = mainActionColor.contentColor
+                                ),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("save_music_api_key_button")
+                            ) {
+                                Text("Save", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (!apiKeyError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = apiKeyError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.errorContent
+                            )
+                        }
                     }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.successSurface)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = SuccessGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Saved Music API key ready (${savedMusicApiKeyMasked.ifBlank { "Active" }})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary
+                    )
                 }
             }
 

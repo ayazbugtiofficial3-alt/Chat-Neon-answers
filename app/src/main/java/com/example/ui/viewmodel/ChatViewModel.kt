@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -12,13 +13,17 @@ import com.example.ai.MusicGenerationService
 import com.example.ai.VoiceIntentType
 import com.example.auth.AuthManager
 import com.example.auth.AuthState
+import com.example.auth.GoogleSignInCancelledException
 import com.example.config.CreatorIdentityConfig
+import com.example.data.ApiKeyPreferencesStore
 import com.example.data.ChatRepository
 import com.example.data.ColorPreferencesStore
+import com.example.data.ProfileLocalStore
 import com.example.data.UserSettingsStore
 import com.example.data.VoicePreferencesStore
 import com.example.model.AiVoiceOption
 import com.example.model.UserSettingsState
+import com.example.ui.screens.SettingsSection
 import com.example.model.AppThemeMode
 import com.example.model.AttachmentType
 import com.example.model.ButtonColorChoice
@@ -36,11 +41,13 @@ import com.example.voice.VoiceCaptureState
 import com.example.voice.VoiceInputManager
 import com.example.voice.VoiceOutputManager
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -60,6 +67,7 @@ data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val isGenerating: Boolean = false,
     val isGeneratingImage: Boolean = false,
+    val isGeneratingVideo: Boolean = false,
     val streamingChunk: String = "",
     val retryStatus: String? = null,
     val errorMessage: String? = null,
@@ -71,6 +79,8 @@ data class ChatUiState(
     val userProfile: UserProfile? = null,
     val isGuest: Boolean = true,
     val isAuthBusy: Boolean = false,
+    val authErrorMessage: String? = null,
+    val authSuccessNotice: String? = null,
     val isSavingProfile: Boolean = false,
     val profileErrorMessage: String? = null,
     val profileSuccessMessage: String? = null,
@@ -95,25 +105,43 @@ data class ChatUiState(
     // Incremented when user triggers Swipe Up to Start New Chat so screen transition replays smoothly
     val newChatTransitionNonce: Int = 0,
     val userSettings: UserSettingsState = UserSettingsState(),
-    val isSettingsHubOpen: Boolean = false
+    val isSettingsHubOpen: Boolean = false,
+    val settingsHubInitialSection: SettingsSection? = null,
+    // Saved API Key state (Gemini + Music)
+    val hasGeminiApiKey: Boolean = false,
+    val maskedGeminiApiKey: String = "",
+    val hasMusicApiKey: Boolean = false,
+    val maskedMusicApiKey: String = "",
+    val apiKeyStatusMessage: String? = null,
+    val apiKeyErrorMessage: String? = null
 )
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val authManager = AuthManager(application)
     private val repository = ChatRepository(application)
+    private val profileLocalStore = ProfileLocalStore(application)
+    private val apiKeyStore = ApiKeyPreferencesStore(application)
     private val voicePreferencesStore = VoicePreferencesStore(application)
     private val colorPreferencesStore = ColorPreferencesStore(application)
     private val userSettingsStore = UserSettingsStore(application)
-    private val aiService = GeminiAiService(application)
-    private val musicService = MusicGenerationService(application)
+    private val aiService = GeminiAiService(application, apiKeyStore)
+    private val musicService = MusicGenerationService(application, apiKeyStore)
     private val voiceInputManager = VoiceInputManager(application)
     private val voiceOutputManager = VoiceOutputManager(application)
     private val networkMonitor = NetworkMonitor(application)
 
+    private val initialApiKeys = apiKeyStore.loadSync()
+    private val initialGuestProfile = profileLocalStore.loadProfile(null)
+
     private val _uiState = MutableStateFlow(
         ChatUiState(
-            isMusicConfigured = musicService.isConfigured(),
+            userProfile = initialGuestProfile,
+            isMusicConfigured = initialApiKeys.isMusicConfigured,
+            hasGeminiApiKey = initialApiKeys.hasValidGeminiKey,
+            maskedGeminiApiKey = ApiKeyPreferencesStore.maskKey(initialApiKeys.geminiApiKey),
+            hasMusicApiKey = initialApiKeys.hasValidMusicKey,
+            maskedMusicApiKey = ApiKeyPreferencesStore.maskKey(initialApiKeys.effectiveMusicKey),
             appThemeMode = colorPreferencesStore.getAppThemeModeSync()
         )
     )
@@ -124,6 +152,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var observeConversationsJob: Job? = null
 
     init {
+        // Keep API key availability and masked status synchronized reactively
+        viewModelScope.launch {
+            apiKeyStore.config.collectLatest { cfg ->
+                _uiState.value = _uiState.value.copy(
+                    isMusicConfigured = cfg.isMusicConfigured,
+                    hasGeminiApiKey = cfg.hasValidGeminiKey,
+                    maskedGeminiApiKey = ApiKeyPreferencesStore.maskKey(cfg.geminiApiKey),
+                    hasMusicApiKey = cfg.hasValidMusicKey,
+                    maskedMusicApiKey = ApiKeyPreferencesStore.maskKey(cfg.effectiveMusicKey)
+                )
+            }
+        }
         // Restore persisted global app theme without ever resetting it on login/logout
         viewModelScope.launch {
             val savedAppTheme = colorPreferencesStore.getAppThemeMode()
@@ -161,6 +201,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             currentUser = user,
                             isGuest = false,
                             isAuthBusy = false,
+                            authErrorMessage = null,
                             activeConversation = if (switchedAccount) null else _uiState.value.activeConversation
                         )
                         restoreUserProfile(user)
@@ -171,9 +212,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is AuthState.Guest -> {
                         val wasAuthenticated = !_uiState.value.isGuest
+                        val guestProfile = profileLocalStore.loadProfile(null)
                         _uiState.value = _uiState.value.copy(
                             currentUser = null,
-                            userProfile = null,
+                            userProfile = guestProfile,
                             isGuest = true,
                             isAuthBusy = false,
                             activeConversation = if (wasAuthenticated) null else _uiState.value.activeConversation
@@ -186,6 +228,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     is AuthState.Error -> {
                         _uiState.value = _uiState.value.copy(
                             isAuthBusy = false,
+                            authErrorMessage = authState.message,
                             errorMessage = authState.message
                         )
                     }
@@ -204,20 +247,48 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun restoreUserProfile(user: FirebaseUser) {
         viewModelScope.launch {
-            // Immediate baseline from FirebaseAuth user while Firestore profile fetches
+            val localProfile = profileLocalStore.loadProfile(user.uid)
+            val baselineName = localProfile?.displayName?.takeIf { it.isNotBlank() }
+                ?: user.displayName?.takeIf { it.isNotBlank() }
+            val baselinePhoto = localProfile?.photoUrl?.takeIf { it.isNotBlank() }
+                ?: user.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+            val baselineEmail = localProfile?.email ?: user.email
+
             if (_uiState.value.userProfile?.userId != user.uid) {
                 _uiState.value = _uiState.value.copy(
                     userProfile = UserProfile(
                         userId = user.uid,
-                        displayName = user.displayName,
-                        email = user.email,
-                        photoUrl = user.photoUrl?.toString()
+                        displayName = baselineName,
+                        email = baselineEmail,
+                        photoUrl = baselinePhoto,
+                        updatedAt = localProfile?.updatedAt
                     )
                 )
             }
+
             repository.ensureUserProfileInitialized(user).onSuccess { loaded ->
                 if (_uiState.value.currentUser?.uid == user.uid) {
-                    _uiState.value = _uiState.value.copy(userProfile = loaded)
+                    val hasLocalCustomAvatar = localProfile?.photoUrl?.startsWith("file://") == true &&
+                        (loaded.photoUrl.isNullOrBlank() || loaded.photoUrl == user.photoUrl?.toString())
+                    val mergedPhoto = if (hasLocalCustomAvatar) {
+                        localProfile?.photoUrl
+                    } else {
+                        loaded.photoUrl?.takeIf { it.isNotBlank() }
+                            ?: localProfile?.photoUrl?.takeIf { it.isNotBlank() }
+                            ?: user.photoUrl?.toString()
+                    }
+                    val mergedName = loaded.displayName?.takeIf { it.isNotBlank() }
+                        ?: localProfile?.displayName?.takeIf { it.isNotBlank() }
+                        ?: user.displayName
+                    val mergedEmail = loaded.email ?: localProfile?.email ?: user.email
+                    val merged = loaded.copy(
+                        displayName = mergedName,
+                        photoUrl = mergedPhoto,
+                        email = mergedEmail,
+                        updatedAt = loaded.updatedAt ?: localProfile?.updatedAt
+                    )
+                    profileLocalStore.saveProfile(user.uid, mergedName, mergedPhoto, mergedEmail)
+                    _uiState.value = _uiState.value.copy(userProfile = merged)
                 }
             }
         }
@@ -248,7 +319,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun restoreUserSettingsForUser(userId: String?) {
         viewModelScope.launch {
             val settings = userSettingsStore.getSettings(userId)
-            _uiState.value = _uiState.value.copy(userSettings = settings)
+            val syncedVoice = if (voicePreferencesStore.hasLocalPreference(userId)) {
+                _uiState.value.selectedVoice
+            } else {
+                settings.selectedVoice
+            }
+            _uiState.value = _uiState.value.copy(
+                userSettings = settings.copy(selectedVoiceId = syncedVoice.id),
+                selectedVoice = syncedVoice
+            )
         }
     }
 
@@ -258,7 +337,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = _uiState.value.copy(
                 selectedVoice = cached.selectedVoice,
                 autoSpeakResponses = cached.autoSpeakResponses,
-                voiceIdentityConsent = cached.voiceIdentityConsent
+                voiceIdentityConsent = cached.voiceIdentityConsent,
+                userSettings = _uiState.value.userSettings.copy(selectedVoiceId = cached.selectedVoice.id)
             )
 
             if (!userId.isNullOrBlank()) {
@@ -267,7 +347,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.value = _uiState.value.copy(
                             selectedVoice = remotePref.selectedVoice,
                             autoSpeakResponses = remotePref.autoSpeakResponses,
-                            voiceIdentityConsent = remotePref.voiceIdentityConsent
+                            voiceIdentityConsent = remotePref.voiceIdentityConsent,
+                            userSettings = _uiState.value.userSettings.copy(selectedVoiceId = remotePref.selectedVoice.id)
                         )
                         voicePreferencesStore.savePreference(
                             userId = userId,
@@ -291,29 +372,123 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadConversations(userId: String?) {
         observeConversationsJob?.cancel()
         observeConversationsJob = viewModelScope.launch {
-            repository.observeConversations(userId).collectLatest { list ->
-                _uiState.value = _uiState.value.copy(conversations = list)
-                if (_uiState.value.activeConversation == null) {
-                    if (list.isNotEmpty()) {
-                        selectConversation(list.first())
-                    } else {
-                        createNewConversation("New Conversation")
+            repository.observeConversations(userId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.e(TAG, "Error observing conversations for $userId", firestoreError ?: error)
+                    _uiState.value = _uiState.value.copy(
+                        errorMessage = (firestoreError ?: error).localizedMessage
+                            ?: "Unable to sync conversations right now."
+                    )
+                }
+                .collectLatest { list ->
+                    _uiState.value = _uiState.value.copy(conversations = list)
+                    if (_uiState.value.activeConversation == null) {
+                        if (list.isNotEmpty()) {
+                            selectConversation(list.first())
+                        } else {
+                            createNewConversation("New Conversation")
+                        }
                     }
                 }
-            }
         }
     }
 
     fun setSettingsHubOpen(isOpen: Boolean) {
-        _uiState.value = _uiState.value.copy(isSettingsHubOpen = isOpen)
+        _uiState.value = _uiState.value.copy(
+            isSettingsHubOpen = isOpen,
+            settingsHubInitialSection = if (isOpen) _uiState.value.settingsHubInitialSection else null,
+            apiKeyStatusMessage = if (isOpen) _uiState.value.apiKeyStatusMessage else null,
+            apiKeyErrorMessage = if (isOpen) _uiState.value.apiKeyErrorMessage else null
+        )
+    }
+
+    fun openSettingsHub(section: SettingsSection? = null) {
+        _uiState.value = _uiState.value.copy(
+            isSettingsHubOpen = true,
+            settingsHubInitialSection = section,
+            apiKeyStatusMessage = null,
+            apiKeyErrorMessage = null
+        )
+    }
+
+    fun clearApiKeyMessages() {
+        _uiState.value = _uiState.value.copy(
+            apiKeyStatusMessage = null,
+            apiKeyErrorMessage = null
+        )
+    }
+
+    fun saveGeminiApiKey(rawKey: String) {
+        apiKeyStore.saveGeminiApiKey(rawKey).onSuccess { cfg ->
+            _uiState.value = _uiState.value.copy(
+                hasGeminiApiKey = cfg.hasValidGeminiKey,
+                maskedGeminiApiKey = ApiKeyPreferencesStore.maskKey(cfg.geminiApiKey),
+                apiKeyStatusMessage = "Gemini API key saved! Ready for images, video storyboards & chat.",
+                apiKeyErrorMessage = null,
+                errorMessage = null
+            )
+        }.onFailure { err ->
+            _uiState.value = _uiState.value.copy(
+                apiKeyStatusMessage = null,
+                apiKeyErrorMessage = err.localizedMessage ?: "Invalid Gemini API key."
+            )
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        val cfg = apiKeyStore.clearGeminiApiKey()
+        _uiState.value = _uiState.value.copy(
+            hasGeminiApiKey = cfg.hasValidGeminiKey,
+            maskedGeminiApiKey = "",
+            apiKeyStatusMessage = "Saved Gemini API key removed (using built-in Firebase AI).",
+            apiKeyErrorMessage = null
+        )
+    }
+
+    fun saveMusicApiKey(rawKey: String) {
+        apiKeyStore.saveMusicApiKey(rawKey).onSuccess { cfg ->
+            val currentMusicState = _uiState.value.musicGenUiState
+            _uiState.value = _uiState.value.copy(
+                isMusicConfigured = cfg.isMusicConfigured,
+                hasMusicApiKey = cfg.hasValidMusicKey,
+                maskedMusicApiKey = ApiKeyPreferencesStore.maskKey(cfg.effectiveMusicKey),
+                apiKeyStatusMessage = "Music API key saved! You can generate audio tracks now.",
+                apiKeyErrorMessage = null,
+                musicGenUiState = if (currentMusicState is MusicGenUiState.Error) MusicGenUiState.Idle else currentMusicState
+            )
+        }.onFailure { err ->
+            _uiState.value = _uiState.value.copy(
+                apiKeyStatusMessage = null,
+                apiKeyErrorMessage = err.localizedMessage ?: "Invalid Music API key."
+            )
+        }
+    }
+
+    fun clearMusicApiKey() {
+        val cfg = apiKeyStore.clearMusicApiKey()
+        _uiState.value = _uiState.value.copy(
+            isMusicConfigured = cfg.isMusicConfigured,
+            hasMusicApiKey = cfg.hasValidMusicKey,
+            maskedMusicApiKey = ApiKeyPreferencesStore.maskKey(cfg.effectiveMusicKey),
+            apiKeyStatusMessage = "Saved Music API key removed.",
+            apiKeyErrorMessage = null
+        )
     }
 
     fun updateUserSettings(newState: UserSettingsState) {
         val userId = _uiState.value.currentUser?.uid
         val clean = newState.copy(userId = userId ?: "guest")
+        val voiceChanged = clean.selectedVoice != _uiState.value.selectedVoice
         _uiState.value = _uiState.value.copy(userSettings = clean)
         viewModelScope.launch {
             userSettingsStore.saveSettings(userId, clean)
+        }
+        if (voiceChanged) {
+            saveVoicePreference(clean.selectedVoice)
         }
     }
 
@@ -330,9 +505,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         observeMessagesJob?.cancel()
         observeMessagesJob = viewModelScope.launch {
             val userId = _uiState.value.currentUser?.uid
-            repository.observeMessages(userId, conversationId).collectLatest { messages ->
-                _uiState.value = _uiState.value.copy(messages = messages)
-            }
+            repository.observeMessages(userId, conversationId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.e(TAG, "Error observing messages for $conversationId", firestoreError ?: error)
+                }
+                .collectLatest { messages ->
+                    _uiState.value = _uiState.value.copy(messages = messages)
+                }
         }
     }
 
@@ -474,13 +657,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         voiceIdentityConsent: Boolean = _uiState.value.voiceIdentityConsent
     ) {
         val userId = _uiState.value.currentUser?.uid
+        val previousVoice = _uiState.value.selectedVoice
+        val updatedUserSettings = _uiState.value.userSettings.copy(selectedVoiceId = voice.id)
+        if (previousVoice != voice && _uiState.value.speechPlaybackState is SpeechPlaybackState.Speaking) {
+            val active = _uiState.value.speechPlaybackState as SpeechPlaybackState.Speaking
+            if (!active.isPreview) {
+                voiceOutputManager.stop()
+            }
+        }
         _uiState.value = _uiState.value.copy(
             selectedVoice = voice,
             autoSpeakResponses = autoSpeakResponses,
-            voiceIdentityConsent = voiceIdentityConsent
+            voiceIdentityConsent = voiceIdentityConsent,
+            userSettings = updatedUserSettings
         )
 
         viewModelScope.launch {
+            userSettingsStore.saveSettings(userId, updatedUserSettings)
             voicePreferencesStore.savePreference(
                 userId = userId,
                 voice = voice,
@@ -514,13 +707,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun clearStoredVoiceData() {
         val userId = _uiState.value.currentUser?.uid
         voiceOutputManager.stop()
+        val resetSettings = _uiState.value.userSettings.copy(selectedVoiceId = AiVoiceOption.DEFAULT_VOICE.id)
         _uiState.value = _uiState.value.copy(
             selectedVoice = AiVoiceOption.DEFAULT_VOICE,
             autoSpeakResponses = false,
             voiceIdentityConsent = false,
+            userSettings = resetSettings,
             voiceSaveNotice = "Voice recognition consent revoked and voice data reset to default."
         )
         viewModelScope.launch {
+            userSettingsStore.saveSettings(userId, resetSettings)
             voicePreferencesStore.clearVoiceIdentityData(userId)
             voicePreferencesStore.savePreference(
                 userId = userId,
@@ -694,14 +890,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return musicService.saveMusicToMediaStore(track.fileUri, track.prompt)
     }
 
-    fun sendMessage(inputText: String, fromVoiceInput: Boolean = false) {
+    fun sendMessage(
+        inputText: String,
+        fromVoiceInput: Boolean = false,
+        forceImageMode: Boolean = false
+    ) {
         val trimmed = inputText.trim()
         val attachment = _uiState.value.pendingAttachment
         if (trimmed.isEmpty() && attachment == null) return
 
         val conv = _uiState.value.activeConversation ?: return
         val userId = _uiState.value.currentUser?.uid
-        val mode = _uiState.value.composerMode
+        val mode = if (forceImageMode) ComposerMode.IMAGE_GEN else _uiState.value.composerMode
         val grounding = _uiState.value.searchGroundingEnabled
         val currentVoice = _uiState.value.selectedVoice
         val speechLangHint = _uiState.value.selectedSpeechLanguage
@@ -712,223 +912,265 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isGenerating = true,
-                isGeneratingImage = mode == ComposerMode.IMAGE_GEN,
-                streamingChunk = "",
-                retryStatus = null,
-                errorMessage = null
-            )
-
-            // 1. Analyze intent & language when sending text without video/audio attachment
-            val canTriggerVoiceToImage = (attachment == null || attachment.type == AttachmentType.IMAGE)
-            val intentResult = if (mode == ComposerMode.CHAT && canTriggerVoiceToImage && trimmed.isNotEmpty()) {
-                if (fromVoiceInput) {
-                    _uiState.value = _uiState.value.copy(retryStatus = "Understanding voice command...")
-                    aiService.analyzeVoiceIntent(trimmed, speechLangHint)
-                } else {
-                    com.example.ai.MultilingualVoiceIntentAnalyzer.analyzeFast(trimmed, AppLanguage.AUTO)
-                }
-            } else {
-                com.example.ai.VoiceIntentResult(
-                    intent = if (mode == ComposerMode.IMAGE_GEN) VoiceIntentType.IMAGE_GENERATION else VoiceIntentType.QUESTION_OR_EDUCATION,
-                    detectedLanguage = AppLanguage.AUTO,
-                    imagePrompt = trimmed
+            try {
+                _uiState.value = _uiState.value.copy(
+                    isGenerating = true,
+                    isGeneratingImage = mode == ComposerMode.IMAGE_GEN,
+                    isGeneratingVideo = false,
+                    streamingChunk = "",
+                    retryStatus = null,
+                    errorMessage = null
                 )
-            }
 
-            val dispatchAsImageGen = mode == ComposerMode.IMAGE_GEN ||
-                (canTriggerVoiceToImage && intentResult.intent == VoiceIntentType.IMAGE_GENERATION)
-
-            _uiState.value = _uiState.value.copy(
-                isGeneratingImage = dispatchAsImageGen,
-                retryStatus = null
-            )
-
-            // 2. Determine message type & save user message
-            val messageType = when {
-                dispatchAsImageGen -> ChatMessage.TYPE_IMAGE_GEN
-                attachment?.type == AttachmentType.VIDEO -> ChatMessage.TYPE_VIDEO_QA
-                attachment?.type == AttachmentType.AUDIO -> ChatMessage.TYPE_AUDIO_QA
-                attachment != null -> ChatMessage.TYPE_PHOTO_QA
-                else -> ChatMessage.TYPE_TEXT
-            }
-
-            val userDisplayText = trimmed.ifBlank {
-                when (attachment?.type) {
-                    AttachmentType.VIDEO -> "Analyze this video"
-                    AttachmentType.AUDIO -> "Listen to and describe this audio"
-                    AttachmentType.IMAGE -> "Analyze this photo"
-                    null -> ""
-                }
-            }
-            val userMsg = ChatMessage(
-                id = UUID.randomUUID().toString(),
-                conversationId = conv.id,
-                sender = ChatMessage.SENDER_USER,
-                text = userDisplayText,
-                messageType = messageType,
-                imageUrl = attachment?.uri?.toString()
-            )
-            repository.saveMessage(userId, conv.id, userMsg)
-
-            if (conv.title == "New Conversation" && userDisplayText.isNotEmpty()) {
-                val autoTitle = if (userDisplayText.length > 30) userDisplayText.take(30) + "..." else userDisplayText
-                renameConversation(conv.id, autoTitle)
-            }
-
-            _uiState.value = _uiState.value.copy(pendingAttachment = null)
-
-            // 2b. Check canonical Neon Chat creator identity queries when in standard chat mode
-            if (!dispatchAsImageGen && attachment == null) {
-                val directCreatorReply = CreatorIdentityConfig.matchDirectCreatorResponse(userDisplayText)
-                if (directCreatorReply != null) {
-                    val modelMsg = ChatMessage(
-                        id = UUID.randomUUID().toString(),
-                        conversationId = conv.id,
-                        sender = ChatMessage.SENDER_MODEL,
-                        text = directCreatorReply,
-                        messageType = ChatMessage.TYPE_TEXT
-                    )
-                    repository.saveMessage(userId, conv.id, modelMsg)
-                    _uiState.value = _uiState.value.copy(
-                        isGenerating = false,
-                        isGeneratingImage = false,
-                        streamingChunk = "",
-                        retryStatus = null
-                    )
-                    if (shouldSpeakResult) {
-                        voiceOutputManager.speakMessage(modelMsg.id, directCreatorReply, currentVoice)
+                // 1. Analyze intent & language when sending text without video/audio attachment
+                val canTriggerMediaIntent = (attachment == null || attachment.type == AttachmentType.IMAGE)
+                val intentResult = if (canTriggerMediaIntent && trimmed.isNotEmpty()) {
+                    if (fromVoiceInput) {
+                        _uiState.value = _uiState.value.copy(retryStatus = "Understanding voice command...")
+                        aiService.analyzeVoiceIntent(trimmed, speechLangHint)
+                    } else {
+                        com.example.ai.MultilingualVoiceIntentAnalyzer.analyzeFast(trimmed, AppLanguage.AUTO)
                     }
-                    return@launch
-                }
-            }
-
-            // 3. Dispatch to Real Image Generation or Multilingual Streaming Chat
-            if (dispatchAsImageGen) {
-                val promptForApi = intentResult.imagePrompt.ifBlank { trimmed }.ifBlank {
-                    "A stunning neon cyberpunk cityscape at sunset"
-                }
-                val onStatus: (String) -> Unit = { status ->
-                    _uiState.value = _uiState.value.copy(retryStatus = status.ifBlank { null })
-                }
-                val imageResult = if (attachment?.bitmap != null) {
-                    aiService.editImage(attachment.bitmap, promptForApi, onStatus)
                 } else {
-                    aiService.generateImage(promptForApi, onStatus)
-                }
-
-                imageResult.onSuccess { bitmap ->
-                    val savedUri = aiService.saveImageLocally(bitmap)
-                    val captionText = localizedImageCaption(intentResult.detectedLanguage, userDisplayText)
-                    val modelMsg = ChatMessage(
-                        id = UUID.randomUUID().toString(),
-                        conversationId = conv.id,
-                        sender = ChatMessage.SENDER_MODEL,
-                        text = captionText,
-                        messageType = ChatMessage.TYPE_IMAGE_GEN,
-                        imageUrl = savedUri
-                    )
-                    repository.saveMessage(userId, conv.id, modelMsg)
-                    _uiState.value = _uiState.value.copy(
-                        isGenerating = false,
-                        isGeneratingImage = false,
-                        streamingChunk = "",
-                        retryStatus = null
-                    )
-                    if (shouldSpeakResult) {
-                        voiceOutputManager.speakMessage(
-                            modelMsg.id,
-                            captionText,
-                            currentVoice,
-                            intentResult.detectedLanguage
-                        )
-                    }
-                }.onFailure { err ->
-                    _uiState.value = _uiState.value.copy(
-                        isGenerating = false,
-                        isGeneratingImage = false,
-                        streamingChunk = "",
-                        retryStatus = null,
-                        errorMessage = AiErrorHandler.toUserFriendlyMessage(err)
+                    com.example.ai.VoiceIntentResult(
+                        intent = if (mode == ComposerMode.IMAGE_GEN) VoiceIntentType.IMAGE_GENERATION else VoiceIntentType.QUESTION_OR_EDUCATION,
+                        detectedLanguage = AppLanguage.AUTO,
+                        imagePrompt = trimmed
                     )
                 }
-            } else {
-                val accumulated = StringBuilder()
-                try {
-                    val history = _uiState.value.messages
-                    aiService.streamChatResponse(
-                        prompt = userDisplayText,
-                        history = history,
-                        attachmentBitmap = attachment?.bitmap,
-                        enableSearchGrounding = grounding,
-                        voiceOption = currentVoice,
-                        targetLanguage = intentResult.detectedLanguage,
-                        inlineMediaBytes = attachment?.mediaBytes,
-                        inlineMediaMimeType = attachment?.mimeType,
-                        onStatusUpdate = { status ->
-                            _uiState.value = _uiState.value.copy(retryStatus = status.ifBlank { null })
-                        }
-                    ).collect { chunk ->
-                        accumulated.append(chunk)
-                        _uiState.value = _uiState.value.copy(streamingChunk = accumulated.toString())
-                    }
 
-                    val finalResponseText = accumulated.toString()
-                    if (finalResponseText.isNotBlank()) {
+                val dispatchAsVideoGen = canTriggerMediaIntent && intentResult.intent == VoiceIntentType.VIDEO_GENERATION
+                val dispatchAsImageGen = !dispatchAsVideoGen && (
+                    mode == ComposerMode.IMAGE_GEN ||
+                        (canTriggerMediaIntent && intentResult.intent == VoiceIntentType.IMAGE_GENERATION)
+                    )
+
+                _uiState.value = _uiState.value.copy(
+                    isGeneratingImage = dispatchAsImageGen,
+                    isGeneratingVideo = dispatchAsVideoGen,
+                    retryStatus = null
+                )
+
+                // 2. Determine message type & save user message
+                val messageType = when {
+                    dispatchAsVideoGen -> ChatMessage.TYPE_VIDEO_QA
+                    dispatchAsImageGen -> ChatMessage.TYPE_IMAGE_GEN
+                    attachment?.type == AttachmentType.VIDEO -> ChatMessage.TYPE_VIDEO_QA
+                    attachment?.type == AttachmentType.AUDIO -> ChatMessage.TYPE_AUDIO_QA
+                    attachment != null -> ChatMessage.TYPE_PHOTO_QA
+                    else -> ChatMessage.TYPE_TEXT
+                }
+
+                val userDisplayText = trimmed.ifBlank {
+                    when (attachment?.type) {
+                        AttachmentType.VIDEO -> "Analyze this video"
+                        AttachmentType.AUDIO -> "Listen to and describe this audio"
+                        AttachmentType.IMAGE -> "Analyze this photo"
+                        null -> ""
+                    }
+                }
+                val userMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    conversationId = conv.id,
+                    sender = ChatMessage.SENDER_USER,
+                    text = userDisplayText,
+                    messageType = messageType,
+                    imageUrl = attachment?.uri?.toString()
+                )
+                repository.saveMessage(userId, conv.id, userMsg)
+
+                if (conv.title == "New Conversation" && userDisplayText.isNotEmpty()) {
+                    val autoTitle = if (userDisplayText.length > 30) userDisplayText.take(30) + "..." else userDisplayText
+                    renameConversation(conv.id, autoTitle)
+                }
+
+                _uiState.value = _uiState.value.copy(pendingAttachment = null)
+
+                // 2b. Check canonical Neon Chat creator identity queries when in standard chat mode
+                if (!dispatchAsImageGen && !dispatchAsVideoGen && attachment == null) {
+                    val directCreatorReply = CreatorIdentityConfig.matchDirectCreatorResponse(userDisplayText)
+                    if (directCreatorReply != null) {
                         val modelMsg = ChatMessage(
                             id = UUID.randomUUID().toString(),
                             conversationId = conv.id,
                             sender = ChatMessage.SENDER_MODEL,
-                            text = finalResponseText,
-                            messageType = messageType,
-                            groundingSources = if (grounding) "[Grounding active]" else null
+                            text = directCreatorReply,
+                            messageType = ChatMessage.TYPE_TEXT
+                        )
+                        repository.saveMessage(userId, conv.id, modelMsg)
+                        if (shouldSpeakResult) {
+                            voiceOutputManager.speakMessage(modelMsg.id, directCreatorReply, currentVoice)
+                        }
+                        return@launch
+                    }
+                }
+
+                // 3. Dispatch to Video Storyboard+Keyframe, Image Generation, or Streaming Chat/Video QA
+                val onStatus: (String) -> Unit = { status ->
+                    _uiState.value = _uiState.value.copy(retryStatus = status.ifBlank { null })
+                }
+                val hasSavedKey = aiService.hasSavedGeminiApiKey()
+
+                if (dispatchAsVideoGen) {
+                    val videoPrompt = intentResult.imagePrompt.ifBlank { trimmed }
+                    val videoResult = aiService.generateVideoStoryboardPlan(
+                        prompt = videoPrompt,
+                        targetLanguage = intentResult.detectedLanguage,
+                        voiceOption = currentVoice,
+                        attachmentBitmap = attachment?.bitmap,
+                        onStatusUpdate = onStatus
+                    )
+
+                    videoResult.onSuccess { result ->
+                        val savedKeyframeUri = result.keyframeBitmap?.let { bmp ->
+                            aiService.saveImageLocally(bmp)
+                        }
+                        val fullText = when {
+                            savedKeyframeUri != null && !result.keyframeErrorNote.isNullOrBlank() ->
+                                "${result.storyboardText}\n\nNote: ${result.keyframeErrorNote}"
+                            savedKeyframeUri == null && !result.keyframeErrorNote.isNullOrBlank() ->
+                                "${result.storyboardText}\n\n_(Keyframe visual preview skipped: ${result.keyframeErrorNote})_"
+                            else -> result.storyboardText
+                        }
+                        val modelMsg = ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            conversationId = conv.id,
+                            sender = ChatMessage.SENDER_MODEL,
+                            text = fullText,
+                            messageType = if (savedKeyframeUri != null) ChatMessage.TYPE_IMAGE_GEN else ChatMessage.TYPE_TEXT,
+                            imageUrl = savedKeyframeUri
                         )
                         repository.saveMessage(userId, conv.id, modelMsg)
                         if (shouldSpeakResult) {
                             voiceOutputManager.speakMessage(
                                 modelMsg.id,
-                                finalResponseText,
+                                result.storyboardText,
                                 currentVoice,
                                 intentResult.detectedLanguage
                             )
                         }
+                    }.onFailure { err ->
+                        _uiState.value = _uiState.value.copy(
+                            errorMessage = AiErrorHandler.toUserFriendlyMessage(err, hasSavedGeminiKey = hasSavedKey)
+                        )
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isGenerating = false,
-                        isGeneratingImage = false,
-                        streamingChunk = "",
-                        retryStatus = null
-                    )
-                } catch (e: CancellationException) {
-                    val partialText = accumulated.toString()
-                    if (partialText.isNotBlank()) {
+                } else if (dispatchAsImageGen) {
+                    val promptForApi = intentResult.imagePrompt.ifBlank { trimmed }.ifBlank {
+                        "A stunning neon cyberpunk cityscape at sunset"
+                    }
+                    val imageResult = if (attachment?.bitmap != null) {
+                        aiService.editImage(attachment.bitmap, promptForApi, onStatus)
+                    } else {
+                        aiService.generateImage(promptForApi, onStatus)
+                    }
+
+                    imageResult.onSuccess { generated ->
+                        val savedUri = aiService.saveImageLocally(generated.bitmap)
+                        val baseCaption = localizedImageCaption(intentResult.detectedLanguage, userDisplayText)
+                        val fullCaption = if (!generated.fallbackNotice.isNullOrBlank()) {
+                            "$baseCaption\n\nNote: ${generated.fallbackNotice}"
+                        } else {
+                            baseCaption
+                        }
                         val modelMsg = ChatMessage(
                             id = UUID.randomUUID().toString(),
                             conversationId = conv.id,
                             sender = ChatMessage.SENDER_MODEL,
-                            text = "$partialText [stopped]",
-                            messageType = messageType
+                            text = fullCaption,
+                            messageType = ChatMessage.TYPE_IMAGE_GEN,
+                            imageUrl = savedUri
                         )
                         repository.saveMessage(userId, conv.id, modelMsg)
+                        if (shouldSpeakResult) {
+                            voiceOutputManager.speakMessage(
+                                modelMsg.id,
+                                baseCaption,
+                                currentVoice,
+                                intentResult.detectedLanguage
+                            )
+                        }
+                    }.onFailure { err ->
+                        _uiState.value = _uiState.value.copy(
+                            errorMessage = AiErrorHandler.toUserFriendlyMessage(err, hasSavedGeminiKey = hasSavedKey)
+                        )
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isGenerating = false,
-                        isGeneratingImage = false,
-                        streamingChunk = "",
-                        retryStatus = null
-                    )
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Chat generation failed", e)
-                    _uiState.value = _uiState.value.copy(
-                        isGenerating = false,
-                        isGeneratingImage = false,
-                        streamingChunk = "",
-                        retryStatus = null,
-                        errorMessage = AiErrorHandler.toUserFriendlyMessage(e)
-                    )
+                } else {
+                    val accumulated = StringBuilder()
+                    try {
+                        val history = _uiState.value.messages
+                        aiService.streamChatResponse(
+                            prompt = userDisplayText,
+                            history = history,
+                            attachmentBitmap = attachment?.bitmap,
+                            enableSearchGrounding = grounding,
+                            voiceOption = currentVoice,
+                            targetLanguage = intentResult.detectedLanguage,
+                            inlineMediaBytes = attachment?.mediaBytes,
+                            inlineMediaMimeType = attachment?.mimeType,
+                            onStatusUpdate = onStatus
+                        ).collect { chunk ->
+                            accumulated.append(chunk)
+                            _uiState.value = _uiState.value.copy(streamingChunk = accumulated.toString())
+                        }
+
+                        val finalResponseText = accumulated.toString()
+                        if (finalResponseText.isNotBlank()) {
+                            val modelMsg = ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                conversationId = conv.id,
+                                sender = ChatMessage.SENDER_MODEL,
+                                text = finalResponseText,
+                                messageType = messageType,
+                                groundingSources = if (grounding) "[Grounding active]" else null
+                            )
+                            repository.saveMessage(userId, conv.id, modelMsg)
+                            if (shouldSpeakResult) {
+                                voiceOutputManager.speakMessage(
+                                    modelMsg.id,
+                                    finalResponseText,
+                                    currentVoice,
+                                    intentResult.detectedLanguage
+                                )
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        val partialText = accumulated.toString()
+                        if (partialText.isNotBlank()) {
+                            val modelMsg = ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                conversationId = conv.id,
+                                sender = ChatMessage.SENDER_MODEL,
+                                text = "$partialText [stopped]",
+                                messageType = messageType
+                            )
+                            repository.saveMessage(userId, conv.id, modelMsg)
+                        }
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Chat generation failed", e)
+                        _uiState.value = _uiState.value.copy(
+                            errorMessage = AiErrorHandler.toUserFriendlyMessage(e, hasSavedGeminiKey = hasSavedKey)
+                        )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Unexpected generation error", e)
+                _uiState.value = _uiState.value.copy(
+                    errorMessage = AiErrorHandler.toUserFriendlyMessage(
+                        e,
+                        hasSavedGeminiKey = aiService.hasSavedGeminiApiKey()
+                    )
+                )
+            } finally {
+                _uiState.value = _uiState.value.copy(
+                    isGenerating = false,
+                    isGeneratingImage = false,
+                    isGeneratingVideo = false,
+                    streamingChunk = "",
+                    retryStatus = null
+                )
             }
         }
     }
@@ -947,6 +1189,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(
             isGenerating = false,
             isGeneratingImage = false,
+            isGeneratingVideo = false,
             streamingChunk = "",
             retryStatus = null
         )
@@ -954,7 +1197,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun regenerateLastMessage() {
         val lastUserMsg = _uiState.value.messages.lastOrNull { it.sender == ChatMessage.SENDER_USER } ?: return
-        sendMessage(lastUserMsg.text)
+        sendMessage(
+            inputText = lastUserMsg.text,
+            forceImageMode = lastUserMsg.messageType == ChatMessage.TYPE_IMAGE_GEN
+        )
     }
 
     fun updateMessageFeedback(messageId: String, isLiked: Boolean?, isDisliked: Boolean?) {
@@ -1049,13 +1295,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val user = _uiState.value.currentUser
         val uid = user?.uid
-        if (user == null || uid.isNullOrBlank()) {
-            _uiState.value = _uiState.value.copy(
-                profileErrorMessage = "Please sign in with Google to save your profile to Cloud Firestore."
-            )
-            return
+        val scopeId = uid ?: "guest"
+        val cleanName = displayName.trim().ifBlank {
+            _uiState.value.userProfile?.displayName?.takeIf { it.isNotBlank() }
+                ?: user?.displayName?.takeIf { it.isNotBlank() }
+                ?: if (pickedImageUri != null) "Neon User" else ""
         }
-        val cleanName = displayName.trim()
         if (cleanName.isEmpty()) {
             _uiState.value = _uiState.value.copy(
                 profileErrorMessage = "Please enter your display name."
@@ -1070,41 +1315,65 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 profileSuccessMessage = null
             )
 
-            var finalPhotoUrl = _uiState.value.userProfile?.photoUrl ?: user.photoUrl?.toString()
+            var finalPhotoUrl = _uiState.value.userProfile?.photoUrl ?: user?.photoUrl?.toString()
             if (pickedImageUri != null) {
-                val uploadResult = repository.uploadProfilePhoto(uid, pickedImageUri)
-                if (uploadResult.isFailure) {
+                val localAvatarResult = profileLocalStore.savePickedAvatarLocally(scopeId, pickedImageUri)
+                if (localAvatarResult.isFailure) {
                     _uiState.value = _uiState.value.copy(
                         isSavingProfile = false,
-                        profileErrorMessage = uploadResult.exceptionOrNull()?.localizedMessage
-                            ?: "Profile photo upload failed."
+                        profileErrorMessage = localAvatarResult.exceptionOrNull()?.localizedMessage
+                            ?: "Unable to process selected profile image."
                     )
                     return@launch
                 }
-                finalPhotoUrl = uploadResult.getOrNull()
+                finalPhotoUrl = localAvatarResult.getOrNull()
             }
 
-            val saveResult = repository.saveUserProfile(
-                userId = uid,
+            val currentEmail = _uiState.value.userProfile?.email ?: user?.email
+            // Save synchronously to local store and immediately update UI state so TopBar/Drawer reflect changes instantly
+            val immediateProfile = profileLocalStore.saveProfile(
+                userId = scopeId,
                 displayName = cleanName,
                 photoUrl = finalPhotoUrl,
-                email = _uiState.value.userProfile?.email ?: user.email
+                email = currentEmail
             )
+            _uiState.value = _uiState.value.copy(userProfile = immediateProfile)
 
-            saveResult.onSuccess { updatedProfile ->
-                authManager.updateAuthProfile(cleanName, finalPhotoUrl)
-                _uiState.value = _uiState.value.copy(
-                    userProfile = updatedProfile,
-                    isSavingProfile = false,
-                    profileSuccessMessage = "Profile changes saved!"
-                )
-                onSaved()
-            }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    isSavingProfile = false,
-                    profileErrorMessage = err.localizedMessage ?: "Failed to save profile."
-                )
+            if (!uid.isNullOrBlank()) {
+                var cloudPhotoUrl = finalPhotoUrl
+                if (pickedImageUri != null) {
+                    val uploadResult = repository.uploadProfilePhoto(uid, pickedImageUri)
+                    if (uploadResult.isSuccess) {
+                        cloudPhotoUrl = uploadResult.getOrNull()
+                    } else {
+                        Log.w(TAG, "Cloud Storage upload skipped/failed; keeping durable local avatar: ${uploadResult.exceptionOrNull()?.message}")
+                    }
+                }
+
+                repository.saveUserProfile(
+                    userId = uid,
+                    displayName = cleanName,
+                    photoUrl = cloudPhotoUrl,
+                    email = currentEmail
+                ).onSuccess { synced ->
+                    val merged = profileLocalStore.saveProfile(
+                        userId = uid,
+                        displayName = synced.displayName ?: cleanName,
+                        photoUrl = cloudPhotoUrl ?: finalPhotoUrl,
+                        email = currentEmail
+                    )
+                    authManager.updateAuthProfile(cleanName, cloudPhotoUrl?.takeIf { it.startsWith("http") })
+                    _uiState.value = _uiState.value.copy(userProfile = merged)
+                }.onFailure { err ->
+                    Log.w(TAG, "Firestore profile sync failed; kept local update: ${err.message}")
+                }
             }
+
+            _uiState.value = _uiState.value.copy(
+                isSavingProfile = false,
+                profileSuccessMessage = "Profile changes saved!"
+            )
+            onSaved()
         }
     }
 
@@ -1163,13 +1432,49 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun signInWithGoogle() {
+    fun clearAuthMessages() {
+        authManager.clearAuthError()
+        _uiState.value = _uiState.value.copy(
+            authErrorMessage = null,
+            authSuccessNotice = null
+        )
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isAuthBusy = true, errorMessage = null)
-            authManager.signInWithGoogle()
+            _uiState.value = _uiState.value.copy(
+                isAuthBusy = true,
+                errorMessage = null,
+                authErrorMessage = null,
+                authSuccessNotice = null,
+                profileErrorMessage = null
+            )
+            authManager.signInWithGoogle(activityContext)
+                .onSuccess { user ->
+                    val identity = user.email ?: user.displayName ?: "Google Account"
+                    _uiState.value = _uiState.value.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = null,
+                        profileErrorMessage = null,
+                        authSuccessNotice = "Signed in as $identity — all features unlocked!"
+                    )
+                }
                 .onFailure { e ->
-                    Log.w(TAG, "Sign in result failed", e)
-                    _uiState.value = _uiState.value.copy(isAuthBusy = false)
+                    Log.w(TAG, "Sign in result failed: ${e.message}", e)
+                    if (e is GoogleSignInCancelledException) {
+                        _uiState.value = _uiState.value.copy(
+                            isAuthBusy = false,
+                            authErrorMessage = null
+                        )
+                    } else {
+                        val msg = e.localizedMessage ?: "Google Sign-In failed. Please try again."
+                        _uiState.value = _uiState.value.copy(
+                            isAuthBusy = false,
+                            authErrorMessage = msg,
+                            profileErrorMessage = msg,
+                            errorMessage = msg
+                        )
+                    }
                 }
         }
     }
@@ -1186,7 +1491,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 activeConversation = null,
                 conversations = emptyList(),
                 messages = emptyList(),
-                userProfile = null
+                userProfile = null,
+                authErrorMessage = null,
+                authSuccessNotice = null
             )
             authManager.signOut()
         }

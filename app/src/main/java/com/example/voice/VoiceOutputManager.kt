@@ -1,6 +1,11 @@
 package com.example.voice
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -16,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 private const val TAG = "VoiceOutputManager"
+private const val SPEECH_LOUDNESS_GAIN_MB = 950 // +9.5 dB boost for loud, crisp speech clarity
 
 sealed interface SpeechPlaybackState {
     data object Idle : SpeechPlaybackState
@@ -45,10 +51,17 @@ sealed interface SpeechPlaybackState {
 }
 
 /**
- * Manages Text-To-Speech synthesis for Neon Chat's 6 distinct AI voices across
- * English, Hindi, Urdu, and Arabic, supporting Pause, Resume, Stop, Replay, and Interruption.
+ * Manages Text-To-Speech synthesis for Neon Chat's distinct AI voices (Man, Female, Child,
+ * Deep Male, Soft Female, Professional, Casual) with accurate gender/persona voice selection,
+ * LoudnessEnhancer gain boost, AudioAttributes speech routing, and Pause/Resume/Stop/Replay.
  */
 class VoiceOutputManager(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioSessionId: Int = 0
+    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
@@ -68,16 +81,85 @@ class VoiceOutputManager(context: Context) {
     private var lastMessageKey: String = ""
     private var lastRawText: String = ""
 
+    private data class VoiceSelection(
+        val voice: Voice?,
+        val matchedGenderDistinctly: Boolean
+    )
+
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
+        initAudioEffects()
+        tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 isTtsReady = true
+                configureTtsAudioAttributes()
                 tts?.language = Locale.US
                 tts?.setOnUtteranceProgressListener(progressListener)
                 pendingSpeakAction?.invoke()
                 pendingSpeakAction = null
             } else {
                 Log.w(TAG, "TextToSpeech initialization returned status $status")
+            }
+        }
+    }
+
+    private fun initAudioEffects() {
+        runCatching {
+            val sessionId = audioManager?.generateAudioSessionId() ?: AudioManager.ERROR
+            if (sessionId > 0 && sessionId != AudioManager.ERROR) {
+                audioSessionId = sessionId
+                loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                    setTargetGain(SPEECH_LOUDNESS_GAIN_MB)
+                    enabled = true
+                }
+            }
+        }.onFailure {
+            Log.d(TAG, "LoudnessEnhancer not supported on this device/emulator: ${it.message}")
+        }
+    }
+
+    private fun configureTtsAudioAttributes() {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        runCatching { tts?.setAudioAttributes(attrs) }
+    }
+
+    private fun requestSpeechAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                audioFocusRequest = focusReq
+                am.requestAudioFocus(focusReq)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        }
+    }
+
+    private fun abandonSpeechAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
             }
         }
     }
@@ -99,6 +181,7 @@ class VoiceOutputManager(context: Context) {
                 activeChunkIndex = nextIndex
                 speakCurrentChunk()
             } else {
+                abandonSpeechAudioFocus()
                 val wasPreview = activeIsPreview
                 val finishedVoice = activeVoiceOption
                 val finishedLang = activeLanguage
@@ -119,11 +202,13 @@ class VoiceOutputManager(context: Context) {
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
+            abandonSpeechAudioFocus()
             _playbackState.value = SpeechPlaybackState.Idle
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
             Log.w(TAG, "TTS utterance error code=$errorCode for $utteranceId")
+            abandonSpeechAudioFocus()
             _playbackState.value = SpeechPlaybackState.Idle
         }
     }
@@ -187,6 +272,7 @@ class VoiceOutputManager(context: Context) {
         activeLanguage = language
 
         val action = {
+            requestSpeechAudioFocus()
             applyVoiceProfile(voiceOption, language)
             speakCurrentChunk()
         }
@@ -209,9 +295,13 @@ class VoiceOutputManager(context: Context) {
     private fun speakCurrentChunk() {
         val engine = tts ?: return
         if (activeChunkIndex !in activeChunks.indices) {
+            abandonSpeechAudioFocus()
             _playbackState.value = SpeechPlaybackState.Idle
             return
         }
+
+        // Re-apply active voice & pitch before speaking chunk to guarantee profile consistency
+        applyVoiceProfile(activeVoiceOption, activeLanguage)
 
         _playbackState.value = SpeechPlaybackState.Speaking(
             utteranceKey = activeUtteranceKey,
@@ -224,7 +314,14 @@ class VoiceOutputManager(context: Context) {
 
         val chunkText = activeChunks[activeChunkIndex]
         val utteranceId = "${activeUtteranceKey}::$activeChunkIndex"
-        val params = Bundle()
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            if (audioSessionId > 0) {
+                putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, audioSessionId)
+            }
+        }
+        runCatching { loudnessEnhancer?.enabled = true }
         engine.speak(chunkText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
     }
 
@@ -235,6 +332,7 @@ class VoiceOutputManager(context: Context) {
         val current = _playbackState.value
         if (current is SpeechPlaybackState.Speaking) {
             tts?.stop()
+            abandonSpeechAudioFocus()
             _playbackState.value = SpeechPlaybackState.Paused(
                 utteranceKey = current.utteranceKey,
                 isPreview = current.isPreview,
@@ -255,6 +353,7 @@ class VoiceOutputManager(context: Context) {
             val targetVoice = voiceOverride ?: current.voiceOption
             activeVoiceOption = targetVoice
             if (isTtsReady) {
+                requestSpeechAudioFocus()
                 applyVoiceProfile(targetVoice, current.language)
                 speakCurrentChunk()
             }
@@ -278,6 +377,7 @@ class VoiceOutputManager(context: Context) {
     fun stop() {
         pendingSpeakAction = null
         tts?.stop()
+        abandonSpeechAudioFocus()
         val prevKey = activeUtteranceKey.ifBlank { lastMessageKey }
         val wasPreview = activeIsPreview
         val prevVoice = activeVoiceOption
@@ -306,6 +406,12 @@ class VoiceOutputManager(context: Context) {
     fun shutdown() {
         pendingSpeakAction = null
         tts?.stop()
+        abandonSpeechAudioFocus()
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        }
+        loudnessEnhancer = null
         runCatching { tts?.shutdown() }
         tts = null
         isTtsReady = false
@@ -315,15 +421,22 @@ class VoiceOutputManager(context: Context) {
     private fun applyVoiceProfile(option: AiVoiceOption, language: AppLanguage) {
         val engine = tts ?: return
         val resolvedLocale = resolveBestLocale(engine, language)
-        runCatching { engine.language = resolvedLocale }
+        val selection = selectBestSystemVoice(engine, option, resolvedLocale)
 
-        engine.setPitch(option.ttsPitch)
-        engine.setSpeechRate(option.ttsSpeechRate)
-
-        val matchedVoice = selectBestSystemVoice(engine, option, resolvedLocale)
-        if (matchedVoice != null) {
-            runCatching { engine.voice = matchedVoice }
+        // Apply voice / locale FIRST so pitch and rate aren't reset by engine state changes
+        if (selection.voice != null) {
+            runCatching { engine.voice = selection.voice }
+        } else {
+            runCatching { engine.language = resolvedLocale }
         }
+
+        val targetPitch = if (selection.matchedGenderDistinctly) {
+            option.ttsPitch
+        } else {
+            option.fallbackNoGenderPackPitch
+        }
+        engine.setPitch(targetPitch.coerceIn(0.55f, 1.75f))
+        engine.setSpeechRate(option.ttsSpeechRate.coerceIn(0.75f, 1.35f))
     }
 
     private fun resolveBestLocale(engine: TextToSpeech, language: AppLanguage): Locale {
@@ -335,7 +448,8 @@ class VoiceOutputManager(context: Context) {
         }
 
         for (candidate in candidates) {
-            val status = runCatching { engine.isLanguageAvailable(candidate) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            val status = runCatching { engine.isLanguageAvailable(candidate) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
             if (status >= TextToSpeech.LANG_AVAILABLE) {
                 return candidate
             }
@@ -343,24 +457,96 @@ class VoiceOutputManager(context: Context) {
         return Locale.US
     }
 
-    private fun selectBestSystemVoice(engine: TextToSpeech, option: AiVoiceOption, locale: Locale): Voice? {
-        val available = runCatching { engine.voices }.getOrNull()?.filter { voice ->
+    private fun selectBestSystemVoice(
+        engine: TextToSpeech,
+        option: AiVoiceOption,
+        locale: Locale
+    ): VoiceSelection {
+        val allVoices = runCatching { engine.voices }.getOrNull().orEmpty()
+        val offlineMatchingLocale = allVoices.filter { voice ->
             voice.locale.language == locale.language && !voice.isNetworkConnectionRequired
-        }.orEmpty()
+        }
+        val pool = if (offlineMatchingLocale.isNotEmpty()) {
+            offlineMatchingLocale
+        } else {
+            allVoices.filter { it.locale.language == locale.language }
+        }
 
-        if (available.isEmpty()) return null
+        if (pool.isEmpty()) return VoiceSelection(null, matchedGenderDistinctly = false)
+
+        val sortedByQuality = pool.sortedByDescending { it.quality }
 
         return when (option.preferredGenderHint) {
-            VoiceGenderHint.MALE -> available.firstOrNull {
-                val n = it.name.lowercase()
-                n.contains("male") || n.contains("-m-") || n.contains("iom") || n.contains("iol") || n.contains("sfg")
-            } ?: available.firstOrNull()
-            VoiceGenderHint.FEMALE -> available.firstOrNull {
-                val n = it.name.lowercase()
-                n.contains("female") || n.contains("-f-") || n.contains("iob") || n.contains("iof") || n.contains("sfg")
-            } ?: available.firstOrNull()
-            VoiceGenderHint.NEUTRAL -> available.firstOrNull()
+            VoiceGenderHint.MALE -> {
+                val maleVoice = sortedByQuality.firstOrNull { isLikelyMaleVoice(it.name) }
+                if (maleVoice != null) {
+                    VoiceSelection(maleVoice, matchedGenderDistinctly = true)
+                } else {
+                    // No dedicated male voice pack installed -> keep neutral/default voice and use strong lower pitch
+                    VoiceSelection(sortedByQuality.firstOrNull(), matchedGenderDistinctly = false)
+                }
+            }
+            VoiceGenderHint.FEMALE -> {
+                val femaleVoice = sortedByQuality.firstOrNull { isLikelyFemaleVoice(it.name) }
+                if (femaleVoice != null) {
+                    VoiceSelection(femaleVoice, matchedGenderDistinctly = true)
+                } else {
+                    VoiceSelection(sortedByQuality.firstOrNull(), matchedGenderDistinctly = false)
+                }
+            }
+            VoiceGenderHint.CHILD -> {
+                // Child voices should never start from a bass male voice; prefer higher-register female/light voice + 1.46x pitch
+                val brightBase = sortedByQuality.firstOrNull { isLikelyFemaleVoice(it.name) }
+                    ?: sortedByQuality.firstOrNull { !isLikelyMaleVoice(it.name) }
+                    ?: sortedByQuality.firstOrNull()
+                VoiceSelection(brightBase, matchedGenderDistinctly = false)
+            }
+            VoiceGenderHint.NEUTRAL -> {
+                val preferred = sortedByQuality.firstOrNull { v ->
+                    v.locale.country.equals(locale.country, ignoreCase = true)
+                } ?: sortedByQuality.firstOrNull()
+                VoiceSelection(preferred, matchedGenderDistinctly = true)
+            }
         }
+    }
+
+    private fun isLikelyMaleVoice(rawName: String): Boolean {
+        val n = rawName.lowercase()
+        if (isExplicitFemaleToken(n)) return false
+        return n.contains("#male") ||
+            n.contains("male") ||
+            n.contains("-m-") ||
+            n.contains("_m_") ||
+            n.contains("-iom-") ||
+            n.contains("-iol-") ||
+            n.contains("-tpd-") ||
+            n.contains("-iog-") ||
+            n.contains("-rjs-") ||
+            n.contains("-dma-")
+    }
+
+    private fun isLikelyFemaleVoice(rawName: String): Boolean {
+        val n = rawName.lowercase()
+        if (isExplicitMaleToken(n)) return false
+        return isExplicitFemaleToken(n)
+    }
+
+    private fun isExplicitMaleToken(n: String): Boolean {
+        return (n.contains("#male") || n.contains("-m-") || n.contains("_m_") ||
+            n.contains("-iom-") || n.contains("-iol-") || n.contains("-tpd-") || n.contains("-iog-")) &&
+            !n.contains("female")
+    }
+
+    private fun isExplicitFemaleToken(n: String): Boolean {
+        return n.contains("female") ||
+            n.contains("#female") ||
+            n.contains("-f-") ||
+            n.contains("_f_") ||
+            n.contains("-sfg-") ||
+            n.contains("-iob-") ||
+            n.contains("-iof-") ||
+            n.contains("-tpf-") ||
+            n.contains("-slp-")
     }
 
     companion object {
@@ -368,8 +554,10 @@ class VoiceOutputManager(context: Context) {
             return raw
                 .replace(Regex("```[\\s\\S]*?```"), " Code snippet omitted. ")
                 .replace(Regex("`([^`]*)`"), "$1")
-                .replace(Regex("[*_~#>]+"), " ")
+                .replace(Regex("https?://\\S+"), " ")
                 .replace(Regex("\\[(.*?)]\\((.*?)\\)"), "$1")
+                .replace(Regex("^\\s*[-*•]+\\s+", RegexOption.MULTILINE), "")
+                .replace(Regex("[*_~#>|]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
         }

@@ -54,6 +54,7 @@ fun StreamingMessageItem(
     streamingChunk: String,
     composerMode: ComposerMode,
     isGeneratingImage: Boolean = composerMode == ComposerMode.IMAGE_GEN,
+    isGeneratingVideo: Boolean = false,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     retryStatus: String? = null
@@ -103,7 +104,32 @@ fun StreamingMessageItem(
                 border = androidx.compose.foundation.BorderStroke(1.dp, palette.aiBubbleBorder)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    if (isGeneratingImage || composerMode == ComposerMode.IMAGE_GEN) {
+                    if (isGeneratingVideo) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(32.dp),
+                                color = NeonBlue,
+                                strokeWidth = 3.dp
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Creating video storyboard & visual keyframe...",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = retryStatus ?: "Preparing scenes and keyframe preview with Gemini...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    } else if (isGeneratingImage || composerMode == ComposerMode.IMAGE_GEN) {
                         // Image generation loading state
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -118,18 +144,19 @@ fun StreamingMessageItem(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Synthesizing image with Gemini Nano Banana...",
+                                text = "Creating image with Gemini...",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = palette.textPrimary
                             )
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = retryStatus ?: "High-fidelity generation may take 30-60 seconds",
+                                text = retryStatus ?: "Synthesizing with Nano Banana (automatic retry & backup enabled)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )
                         }
                     } else {
-                        // Text streaming state
+                        // Text / multimodal streaming state
                         if (streamingChunk.isEmpty()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(

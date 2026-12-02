@@ -15,6 +15,7 @@ enum class AppLanguage(
 
 enum class VoiceIntentType {
     IMAGE_GENERATION,
+    VIDEO_GENERATION,
     GREETING,
     QUESTION_OR_EDUCATION
 }
@@ -38,7 +39,7 @@ object MultilingualVoiceIntentAnalyzer {
     // Imperative image creation verbs across English, Hindi (script + Roman), Urdu (script + Roman), Arabic
     private val imageCreationVerbs = listOf(
         // English
-        "generate", "create", "draw", "paint", "sketch", "render", "design", "illustrate", "make me",
+        "generate", "create", "draw", "paint", "sketch", "render", "design", "illustrate", "make me", "make a", "make an",
         // Hindi Devanagari
         "बनाओ", "बनाएं", "बनाइये", "बनाये", "बना दो", "बनाकर दो", "तैयार करो", "ड्रॉ करो", "पेंट करो", "जेनरेट करो", "दिखाओ",
         // Urdu script
@@ -63,9 +64,23 @@ object MultilingualVoiceIntentAnalyzer {
         "صورة", "صور", "رسمة", "لوحة", "منظر", "تصميم", "خلفية", "بورتريه"
     )
 
-    // Phrases indicating the user is asking *about* images rather than ordering image generation
+    // Video creation target nouns across English, Hindi, Urdu, Arabic
+    private val videoTargetNouns = listOf(
+        // English
+        "video", "clip", "animation", "animated scene", "short film", "movie", "reel", "motion clip",
+        // Hindi
+        "वीडियो", "क्लिप", "एनीमेशन",
+        // Urdu
+        "ویڈیو", "کلپ", "اینیمیشن",
+        // Roman Hindi / Urdu
+        "video", "reel",
+        // Arabic
+        "فيديو", "مقطع", "مقطع فيديو", "رسوم متحركة"
+    )
+
+    // Phrases indicating the user is asking *about* images/videos rather than ordering generation
     private val educationalQuestionGuards = listOf(
-        "what is", "how does", "why does", "explain",
+        "what is", "how does", "why does", "explain", "how do i", "difference between",
         "क्या है", "क्या होता है", "कैसे काम", "समझाओ",
         "کیا ہے", "کیسے بنتا", "وضاحت",
         "ما هي", "ما هو", "كيف تعمل", "اشرح"
@@ -118,11 +133,20 @@ object MultilingualVoiceIntentAnalyzer {
         val lower = clean.lowercase()
         val detectedLang = detectLanguage(clean, selectedLanguage)
 
-        val isEducationalAboutImages = educationalQuestionGuards.any { lower.contains(it) || clean.contains(it) }
+        val isEducationalAboutMedia = educationalQuestionGuards.any { lower.contains(it) || clean.contains(it) }
         val hasVerb = imageCreationVerbs.any { lower.contains(it.lowercase()) || clean.contains(it) }
-        val hasNoun = imageTargetNouns.any { lower.contains(it.lowercase()) || clean.contains(it) }
+        val hasImageNoun = imageTargetNouns.any { lower.contains(it.lowercase()) || clean.contains(it) }
+        val hasVideoNoun = videoTargetNouns.any { lower.contains(it.lowercase()) || clean.contains(it) }
 
-        if (!isEducationalAboutImages && hasVerb && hasNoun) {
+        if (!isEducationalAboutMedia && hasVerb && hasVideoNoun && !hasImageNoun) {
+            return VoiceIntentResult(
+                intent = VoiceIntentType.VIDEO_GENERATION,
+                detectedLanguage = detectedLang,
+                imagePrompt = clean
+            )
+        }
+
+        if (!isEducationalAboutMedia && hasVerb && hasImageNoun) {
             return VoiceIntentResult(
                 intent = VoiceIntentType.IMAGE_GENERATION,
                 detectedLanguage = detectedLang,
@@ -130,13 +154,13 @@ object MultilingualVoiceIntentAnalyzer {
             )
         }
 
-        // Direct strong Arabic/Hindi/Urdu/English shorthand like "draw a dragon" or "ارسم قطة" or "تस्वीर बनाओ ..."
+        // Direct strong Arabic/Hindi/Urdu/English shorthand like "draw a dragon" or "ارسم قطة" or "तस्वीर बनाओ ..."
         val strongVisualStarts = listOf(
             "draw ", "paint ", "sketch ", "generate an image", "create an image", "create a photo", "generate a photo",
             "ارسم ", "أرسم ", "اصنع صورة", "ولد صورة", "ولّد صورة",
             "تصویر بنا", "فوٹو بنا", "तस्वीर बना", "फोटो बना", "चित्र बना"
         )
-        if (!isEducationalAboutImages && strongVisualStarts.any { lower.startsWith(it) || clean.contains(it) }) {
+        if (!isEducationalAboutMedia && strongVisualStarts.any { lower.startsWith(it) || clean.contains(it) }) {
             return VoiceIntentResult(
                 intent = VoiceIntentType.IMAGE_GENERATION,
                 detectedLanguage = detectedLang,
@@ -165,6 +189,7 @@ object MultilingualVoiceIntentAnalyzer {
     fun mightBeImplicitImageCommand(text: String): Boolean {
         val lower = text.lowercase()
         return imageCreationVerbs.any { lower.contains(it.lowercase()) || text.contains(it) } ||
-            imageTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) }
+            imageTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) } ||
+            videoTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) }
     }
 }

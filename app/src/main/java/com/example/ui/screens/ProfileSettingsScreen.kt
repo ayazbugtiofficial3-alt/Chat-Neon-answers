@@ -109,6 +109,8 @@ fun ProfileSettingsScreen(
     userProfile: UserProfile?,
     isGuest: Boolean,
     isAuthBusy: Boolean,
+    authErrorMessage: String? = null,
+    authSuccessNotice: String? = null,
     searchGroundingEnabled: Boolean,
     selectedVoice: AiVoiceOption,
     autoSpeakResponses: Boolean,
@@ -120,6 +122,7 @@ fun ProfileSettingsScreen(
     onOpenEditProfile: () -> Unit,
     onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit,
+    onDismissAuthNotice: () -> Unit = {},
     onToggleGrounding: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
@@ -135,24 +138,16 @@ fun ProfileSettingsScreen(
     val palette = NeonTheme.palette
 
     val isSignedIn = currentUser != null && !isGuest
-    val resolvedPhotoUrl = if (isSignedIn) {
-        userProfile?.photoUrl?.takeIf { it.isNotBlank() } ?: currentUser?.photoUrl?.toString()
-    } else {
-        null
-    }
-    val resolvedName = if (isSignedIn) {
-        userProfile?.displayName?.takeIf { it.isNotBlank() }
-            ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
-            ?: "Google User"
-    } else {
-        "Guest User"
-    }
+    val resolvedPhotoUrl = userProfile?.photoUrl?.takeIf { it.isNotBlank() }
+        ?: if (isSignedIn) currentUser?.photoUrl?.toString() else null
+    val resolvedName = userProfile?.displayName?.takeIf { it.isNotBlank() }
+        ?: if (isSignedIn) currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Google User" else "Guest User"
     val resolvedEmail = if (isSignedIn) {
         userProfile?.email?.takeIf { it.isNotBlank() }
             ?: currentUser?.email?.takeIf { it.isNotBlank() }
             ?: "Signed in with Google"
     } else {
-        "Not signed in to Google"
+        "Local profile • Tap Sign in to sync"
     }
 
     val signInColor = themeColorPreference.colorFor(ButtonColorTarget.GOOGLE_SIGN_IN_BUTTON)
@@ -427,6 +422,47 @@ fun ProfileSettingsScreen(
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = !authErrorMessage.isNullOrBlank() || !authSuccessNotice.isNullOrBlank(),
+                                enter = fadeIn(),
+                                exit = fadeOut()
+                            ) {
+                                val isError = !authErrorMessage.isNullOrBlank()
+                                val statusText = authErrorMessage ?: authSuccessNotice.orEmpty()
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isError) palette.errorSurface else palette.successSurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isError) palette.errorBorder else SuccessGreen.copy(alpha = 0.4f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp)
+                                        .clickable { onDismissAuthNotice() }
+                                        .testTag("profile_auth_status_banner")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isError) Icons.Default.CloudOff else Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (isError) palette.errorContent else SuccessGreen,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isError) palette.errorContent else palette.textPrimary,
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
                                 }

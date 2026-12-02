@@ -79,6 +79,7 @@ fun EditProfileScreen(
     currentUser: FirebaseUser?,
     userProfile: UserProfile?,
     isGuest: Boolean,
+    isAuthBusy: Boolean = false,
     isSaving: Boolean,
     errorMessage: String?,
     themeColorPreference: ThemeColorPreference,
@@ -217,19 +218,20 @@ fun EditProfileScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Sign in to Edit Your Cloud Profile",
+                                text = "Local Profile Active — Sign in to Sync",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = palette.textPrimary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Profile photos are uploaded to Firebase Storage and saved per Google account in Cloud Firestore.",
+                                text = "You can update your avatar and display name right away on this device, or sign in with Google to sync across devices.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Button(
                                 onClick = onSignInWithGoogle,
+                                enabled = !isAuthBusy,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = signInColor.containerColor,
@@ -245,12 +247,25 @@ fun EditProfileScreen(
                                     .height(48.dp)
                                     .testTag("edit_profile_signin_button")
                             ) {
-                                Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Sign in with Google",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                                )
+                                if (isAuthBusy) {
+                                    CircularProgressIndicator(
+                                        color = signInColor.contentColor,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Opening Google Sign-In...",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Sign in with Google",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
                             }
                         }
                     }
@@ -276,7 +291,7 @@ fun EditProfileScreen(
                                     .clip(CircleShape)
                                     .background(palette.surfaceVariant)
                                     .border(3.dp, NeonPurple, CircleShape)
-                                    .clickable(enabled = isSignedIn && !isSaving) {
+                                    .clickable(enabled = !isSaving) {
                                         galleryPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
@@ -310,7 +325,7 @@ fun EditProfileScreen(
                                 border = BorderStroke(1.5.dp, Color.White),
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .clickable(enabled = isSignedIn && !isSaving) {
+                                    .clickable(enabled = !isSaving) {
                                         galleryPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
@@ -335,7 +350,7 @@ fun EditProfileScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            enabled = isSignedIn && !isSaving,
+                            enabled = !isSaving,
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, palette.border),
                             modifier = Modifier
@@ -359,7 +374,7 @@ fun EditProfileScreen(
                         if (pickedPhotoUri != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "New photo selected — tap Save Changes to upload",
+                                text = "New photo selected — tap Save Changes to apply",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = NeonPurple
                             )
@@ -388,7 +403,7 @@ fun EditProfileScreen(
                         OutlinedTextField(
                             value = displayNameInput,
                             onValueChange = { if (it.length <= 80) displayNameInput = it },
-                            enabled = isSignedIn && !isSaving,
+                            enabled = !isSaving,
                             singleLine = true,
                             label = { Text("Display Name") },
                             placeholder = { Text("Enter your name") },
@@ -431,7 +446,7 @@ fun EditProfileScreen(
                                         color = palette.textSecondary
                                     )
                                     Text(
-                                        text = userProfile?.email ?: currentUser?.email ?: "Not signed in",
+                                        text = userProfile?.email ?: currentUser?.email ?: "Guest profile (local)",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = palette.textPrimary
                                     )
@@ -492,8 +507,8 @@ fun EditProfileScreen(
                     }
 
                     Button(
-                        onClick = { onSaveChanges(displayNameInput, pickedPhotoUri) },
-                        enabled = isSignedIn && !isSaving && displayNameInput.isNotBlank(),
+                        onClick = { onSaveChanges(displayNameInput.ifBlank { "Neon User" }, pickedPhotoUri) },
+                        enabled = !isSaving && (displayNameInput.isNotBlank() || pickedPhotoUri != null),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = mainActionColor.containerColor,

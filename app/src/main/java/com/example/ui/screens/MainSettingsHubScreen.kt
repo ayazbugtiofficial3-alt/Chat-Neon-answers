@@ -37,15 +37,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Shortcut
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +57,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +76,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,6 +106,13 @@ fun MainSettingsHubScreen(
     autoSpeakResponses: Boolean,
     selectedLanguage: AppLanguage,
     themeColorPreference: ThemeColorPreference,
+    hasGeminiApiKey: Boolean = false,
+    maskedGeminiApiKey: String = "",
+    hasMusicApiKey: Boolean = false,
+    maskedMusicApiKey: String = "",
+    apiKeyStatusMessage: String? = null,
+    apiKeyErrorMessage: String? = null,
+    initialSection: SettingsSection? = null,
     onBack: () -> Unit,
     onUpdateUserSettings: (UserSettingsState) -> Unit,
     onSelectAppTheme: (AppThemeMode) -> Unit,
@@ -105,13 +120,17 @@ fun MainSettingsHubScreen(
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectButtonColor: (ButtonColorTarget, ButtonColorChoice) -> Unit,
     onResetColors: () -> Unit,
+    onSaveGeminiApiKey: (String) -> Unit = {},
+    onClearGeminiApiKey: () -> Unit = {},
+    onSaveMusicApiKey: (String) -> Unit = {},
+    onClearMusicApiKey: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
     val palette = NeonTheme.palette
     val context = LocalContext.current
 
-    var activeSection by remember { mutableStateOf<SettingsSection?>(null) }
+    var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
 
     // Photo picker for reference photos
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -244,8 +263,12 @@ fun MainSettingsHubScreen(
                     item {
                         SettingsMenuRow(
                             icon = Icons.Default.Web,
-                            title = "Chat Settings",
-                            subtitle = "Grounding, Voice Output & History",
+                            title = "Chat Settings & API Keys",
+                            subtitle = if (hasGeminiApiKey || hasMusicApiKey) {
+                                "Saved API keys active • Grounding & History"
+                            } else {
+                                "Add Gemini / Music API keys, Grounding & History"
+                            },
                             testTag = "menu_section_chat_settings",
                             onClick = { activeSection = SettingsSection.CHAT_SETTINGS }
                         )
@@ -620,12 +643,186 @@ fun MainSettingsHubScreen(
                         }
                         SettingsSection.CHAT_SETTINGS -> {
                             item {
-                                SettingsCardContainer(title = "Chat & Grounding Settings") {
+                                var geminiInput by remember { mutableStateOf("") }
+                                var musicInput by remember { mutableStateOf("") }
+                                var showGeminiKey by remember { mutableStateOf(false) }
+                                var showMusicKey by remember { mutableStateOf(false) }
+
+                                SettingsCardContainer(title = "API Keys (Photos, Videos & Audio)") {
                                     Text(
-                                        text = "Manage how Neon Chat processes conversation context and responses.",
+                                        text = "Save your personal API keys locally on this device so photo, video storyboard, chat, and music generation always work without re-prompting.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.textSecondary
                                     )
+
+                                    if (!apiKeyStatusMessage.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = palette.successSurface,
+                                            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.4f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = SuccessGreen,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = apiKeyStatusMessage,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.textPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (!apiKeyErrorMessage.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = palette.errorSurface,
+                                            border = BorderStroke(1.dp, palette.errorBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = apiKeyErrorMessage,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.errorContent,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    // Gemini API Key (Images, Video Storyboard & Keyframes, Audio/Video Chat)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Key, contentDescription = null, tint = NeonBlue, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (hasGeminiApiKey) {
+                                                "Gemini API Key: Active ($maskedGeminiApiKey)"
+                                            } else {
+                                                "Gemini API Key (Images, Videos & Chat)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (hasGeminiApiKey) SuccessGreen else palette.textPrimary
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedTextField(
+                                        value = geminiInput,
+                                        onValueChange = { geminiInput = it },
+                                        singleLine = true,
+                                        label = { Text(if (hasGeminiApiKey) "Replace Gemini API Key (AIza...)" else "Paste Gemini API Key (AIza...)") },
+                                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                                Icon(
+                                                    imageVector = if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = if (showGeminiKey) "Hide key" else "Show key"
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_gemini_api_key_input")
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = {
+                                                onSaveGeminiApiKey(geminiInput)
+                                                geminiInput = ""
+                                            },
+                                            enabled = geminiInput.isNotBlank(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_save_gemini_key_button")
+                                        ) {
+                                            Text("Save Gemini Key")
+                                        }
+                                        if (hasGeminiApiKey) {
+                                            OutlinedButton(
+                                                onClick = onClearGeminiApiKey,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.testTag("settings_clear_gemini_key_button")
+                                            ) {
+                                                Text("Remove")
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = palette.border, modifier = Modifier.padding(vertical = 14.dp))
+
+                                    // Music API Key (AI Music / Audio Generation)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Key, contentDescription = null, tint = NeonPurple, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (hasMusicApiKey) {
+                                                "Music API Key: Active ($maskedMusicApiKey)"
+                                            } else {
+                                                "Music / Audio API Key (Hugging Face Token)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (hasMusicApiKey) SuccessGreen else palette.textPrimary
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedTextField(
+                                        value = musicInput,
+                                        onValueChange = { musicInput = it },
+                                        singleLine = true,
+                                        label = { Text(if (hasMusicApiKey) "Replace Music API Token (hf_...)" else "Paste Music API Token (hf_...)") },
+                                        visualTransformation = if (showMusicKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showMusicKey = !showMusicKey }) {
+                                                Icon(
+                                                    imageVector = if (showMusicKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = if (showMusicKey) "Hide key" else "Show key"
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_music_api_key_input")
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = {
+                                                onSaveMusicApiKey(musicInput)
+                                                musicInput = ""
+                                            },
+                                            enabled = musicInput.isNotBlank(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_save_music_key_button")
+                                        ) {
+                                            Text("Save Music Key")
+                                        }
+                                        if (hasMusicApiKey) {
+                                            OutlinedButton(
+                                                onClick = onClearMusicApiKey,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.testTag("settings_clear_music_key_button")
+                                            ) {
+                                                Text("Remove")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

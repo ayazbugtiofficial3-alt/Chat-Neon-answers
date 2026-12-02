@@ -7,7 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
-import com.example.BuildConfig
+import com.example.data.ApiKeyPreferencesStore
 import com.example.model.GeneratedMusicTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -26,11 +26,13 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "MusicGenerationService"
 private const val DEFAULT_HF_HOST = "huggingface.co"
-private const val PLACEHOLDER_KEY = "MY_MUSIC_API_KEY"
 
 class MusicNotConfiguredException(message: String) : Exception(message)
 
-class MusicGenerationService(private val context: Context) {
+class MusicGenerationService(
+    private val context: Context,
+    private val apiKeyStore: ApiKeyPreferencesStore = ApiKeyPreferencesStore(context)
+) {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -41,32 +43,24 @@ class MusicGenerationService(private val context: Context) {
     }
 
     fun isConfigured(): Boolean {
-        val url = BuildConfig.MUSIC_API_URL.trim()
-        val key = BuildConfig.MUSIC_API_KEY.trim()
-        if (url.isBlank() || !url.startsWith("https://")) return false
-        val usesDefaultHf = url.contains(DEFAULT_HF_HOST, ignoreCase = true)
-        return if (usesDefaultHf) {
-            key.isNotBlank() && key != PLACEHOLDER_KEY
-        } else {
-            // Custom server-side endpoint holds credentials on the server
-            true
-        }
+        return apiKeyStore.loadSync().isMusicConfigured
     }
 
     suspend fun generateMusic(
         prompt: String,
         onStatusUpdate: ((String) -> Unit)? = null
     ): Result<GeneratedMusicTrack> = withContext(Dispatchers.IO) {
-        if (!isConfigured()) {
+        val config = apiKeyStore.loadSync()
+        if (!config.isMusicConfigured) {
             return@withContext Result.failure(
                 MusicNotConfiguredException(
-                    "AI music generation requires configuring MUSIC_API_KEY (or a server-side MUSIC_API_URL) in the AI Studio Secrets panel."
+                    "Please enter and save your Music API key below to generate audio tracks."
                 )
             )
         }
 
-        val apiUrl = BuildConfig.MUSIC_API_URL.trim()
-        val apiKey = BuildConfig.MUSIC_API_KEY.trim()
+        val apiUrl = config.effectiveMusicUrl
+        val apiKey = config.effectiveMusicKey
         val jsonPayload = JSONObject().put("inputs", prompt).toString()
         val mediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -84,7 +78,7 @@ class MusicGenerationService(private val context: Context) {
                     .post(jsonPayload.toRequestBody(mediaType))
                     .header("Accept", "audio/*")
 
-                if (apiKey.isNotBlank() && apiKey != PLACEHOLDER_KEY) {
+                if (apiKey.isNotBlank()) {
                     requestBuilder.header("Authorization", "Bearer $apiKey")
                 }
 
@@ -93,7 +87,6 @@ class MusicGenerationService(private val context: Context) {
                     val bodyBytes = response.body?.bytes()
 
                     if (response.isSuccessful && bodyBytes != null && bodyBytes.isNotEmpty()) {
-                        // Validate response isn't JSON error disguised with 200
                         if (contentType.contains("application/json", ignoreCase = true)) {
                             val errText = String(bodyBytes)
                             throw IllegalStateException("Music service returned an error: $errText")
@@ -128,8 +121,14 @@ class MusicGenerationService(private val context: Context) {
                     Log.w(TAG, "Music API HTTP ${response.code}: $errorBodyStr")
 
                     if (response.code == 401 || response.code == 403) {
+                        val serverMsg = runCatching { JSONObject(errorBodyStr).optString("error") }
+                            .getOrNull()
+                            ?.takeIf { it.isNotBlank() }
                         return@withContext Result.failure(
-                            MusicNotConfiguredException("Music API authentication failed (HTTP ${response.code}). Please verify MUSIC_API_KEY in AI Studio Secrets.")
+                            MusicNotConfiguredException(
+                                serverMsg?.let { "Saved Music API key was rejected (HTTP ${response.code}): $it" }
+                                    ?: "Saved Music API key was rejected (HTTP ${response.code}). Please check your token and save again."
+                            )
                         )
                     }
 

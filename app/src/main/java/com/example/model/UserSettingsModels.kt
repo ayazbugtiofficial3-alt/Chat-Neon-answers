@@ -68,7 +68,7 @@ data class AppGeneralSettings(
     val voiceModel: String = "Live",
     
     // Voice settings properties & aliases
-    val selectedVoiceId: String = "male_natural",
+    val selectedVoiceId: String = AiVoiceOption.DEFAULT_VOICE.id,
     val voiceLanguageTag: String = "Auto-detect",
     val backgroundConversationsEnabled: Boolean = false,
     val backgroundConversations: Boolean = false,
