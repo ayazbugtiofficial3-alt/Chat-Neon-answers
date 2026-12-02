@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The unique Firebase Auth user ID"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name"
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "User avatar photo URL"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Profile update timestamp"
+        }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
+    },
+    "VoicePreference": {
+      "title": "VoicePreference",
+      "description": "Per-user permanent AI voice and speech conversation preference",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth user ID"
+        },
+        "selectedVoiceId": {
+          "type": "string",
+          "enum": [
+            "male_voice",
+            "female_voice",
+            "deep_male_voice",
+            "soft_female_voice",
+            "professional_voice",
+            "casual_voice"
+          ],
+          "description": "Selected AI voice identifier"
+        },
+        "autoSpeakResponses": {
+          "type": "boolean",
+          "description": "Automatically speak AI responses aloud"
+        },
+        "voiceIdentityConsent": {
+          "type": "boolean",
+          "description": "Explicit opt-in consent for optional voice identity personalization"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Preference creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp"
+        }
+      },
+      "required": ["userId", "selectedVoiceId", "autoSpeakResponses", "voiceIdentityConsent", "createdAt", "updatedAt"]
+    },
+    "ThemeColorPreference": {
+      "title": "ThemeColorPreference",
+      "description": "Per-user permanent global button color customization preference",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth user ID"
+        },
+        "sendButtonColor": {
+          "type": "string",
+          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "description": "Selected color for Send Button"
+        },
+        "plusButtonColor": {
+          "type": "string",
+          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "description": "Selected color for Plus Button"
+        },
+        "googleSignInButtonColor": {
+          "type": "string",
+          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "description": "Selected color for Google Sign-In Button"
+        },
+        "signOutButtonColor": {
+          "type": "string",
+          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "description": "Selected color for Sign-Out Button"
+        },
+        "playAudioButtonColor": {
+          "type": "string",
+          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "description": "Selected color for Play Audio Button"
+        },
+        "mainActionButtonsColor": {
+          "type": "string",
+          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "description": "Selected color for Main Action Buttons"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Preference creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "sendButtonColor",
+        "plusButtonColor",
+        "googleSignInButtonColor",
+        "signOutButtonColor",
+        "playAudioButtonColor",
+        "mainActionButtonsColor",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Chat session metadata",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user ID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation topic title"
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Number of messages in the conversation"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Conversation creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp"
+        }
+      },
+      "required": ["userId", "title", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message in a conversation",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation ID"
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Sender role"
+        },
+        "text": {
+          "type": "string",
+          "description": "Text message content"
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["text", "image_generation", "photo_understanding", "video_understanding", "audio_understanding", "music_generation"],
+          "description": "Type of message"
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Base64 or URL of generated/uploaded image"
+        },
+        "isLiked": {
+          "type": "boolean",
+          "description": "Feedback liked status"
+        },
+        "isDisliked": {
+          "type": "boolean",
+          "description": "Feedback disliked status"
+        },
+        "groundingSources": {
+          "type": "string",
+          "description": "JSON string of search grounding sources and citations"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["conversationId", "sender", "text", "messageType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile collection"
+    },
+    "/users/{userId}/preferences/voice": {
+      "schema": "VoicePreference",
+      "description": "Isolated per-user AI voice preference document"
+    },
+    "/users/{userId}/preferences/theme": {
+      "schema": "ThemeColorPreference",
+      "description": "Isolated per-user button color customization preference document"
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": "Conversation",
+      "description": "Conversations belonging to a user"
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Messages belonging to a conversation"
+    }
+  }
+}

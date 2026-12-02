@@ -1,0 +1,246 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 256)) &&
+             (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 128)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 1024));
+    }
+
+    function isValidVoicePreference(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.selectedVoiceId in [
+               'male_voice',
+               'female_voice',
+               'deep_male_voice',
+               'soft_female_voice',
+               'professional_voice',
+               'casual_voice'
+             ] &&
+             data.autoSpeakResponses is bool &&
+             data.voiceIdentityConsent is bool;
+    }
+
+    function isValidButtonColor(colorValue) {
+      return colorValue in ['blue', 'green', 'purple', 'white', 'black', 'pink'];
+    }
+
+    function isValidThemePreference(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             isValidButtonColor(data.sendButtonColor) &&
+             isValidButtonColor(data.plusButtonColor) &&
+             isValidButtonColor(data.googleSignInButtonColor) &&
+             isValidButtonColor(data.signOutButtonColor) &&
+             isValidButtonColor(data.playAudioButtonColor) &&
+             isValidButtonColor(data.mainActionButtonsColor);
+    }
+
+    function isValidConversation(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             (!('messageCount' in data) || (data.messageCount is int && data.messageCount >= 0));
+    }
+
+    function isValidChatMessage(data) {
+      return data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 128 &&
+             data.sender in ['user', 'model'] &&
+             data.text is string && data.text.size() <= 100000 &&
+             data.messageType in ['text', 'image_generation', 'photo_understanding', 'video_understanding', 'audio_understanding', 'music_generation'] &&
+             (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 2000000)) &&
+             (!('isLiked' in data) || data.isLiked is bool) &&
+             (!('isDisliked' in data) || data.isDisliked is bool) &&
+             (!('groundingSources' in data) || data.groundingSources == null || (data.groundingSources is string && data.groundingSources.size() <= 50000));
+    }
+
+    // User Profile
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       incoming().userId == userId &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId);
+
+      // Isolated per-user AI Voice Preferences (never overwrites user profile)
+      match /preferences/voice {
+        allow get: if isOwner(userId);
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().keys().hasAll(['userId', 'selectedVoiceId', 'autoSpeakResponses', 'voiceIdentityConsent', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'selectedVoiceId', 'autoSpeakResponses', 'voiceIdentityConsent', 'createdAt', 'updatedAt']) &&
+                         isValidVoicePreference(incoming());
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidVoicePreference(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['selectedVoiceId', 'autoSpeakResponses', 'voiceIdentityConsent', 'updatedAt']);
+
+        allow delete: if isOwner(userId);
+      }
+
+      // Isolated per-user Global Button Color Preferences
+      match /preferences/theme {
+        allow get: if isOwner(userId);
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().keys().hasAll([
+                           'userId',
+                           'sendButtonColor',
+                           'plusButtonColor',
+                           'googleSignInButtonColor',
+                           'signOutButtonColor',
+                           'playAudioButtonColor',
+                           'mainActionButtonsColor',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId',
+                           'sendButtonColor',
+                           'plusButtonColor',
+                           'googleSignInButtonColor',
+                           'signOutButtonColor',
+                           'playAudioButtonColor',
+                           'mainActionButtonsColor',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         isValidThemePreference(incoming());
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidThemePreference(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sendButtonColor',
+                           'plusButtonColor',
+                           'googleSignInButtonColor',
+                           'signOutButtonColor',
+                           'playAudioButtonColor',
+                           'mainActionButtonsColor',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId);
+      }
+
+      // Isolated per-user General, Codex, and Voice App Settings
+      match /preferences/settings {
+        allow get: if isOwner(userId);
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // Conversations subcollection
+      match /conversations/{conversationId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         incoming().userId == userId &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().keys().hasAll(['userId', 'title', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         isValidConversation(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidConversation(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messageCount', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(conversationId);
+
+        // Messages subcollection
+        match /messages/{messageId} {
+          allow get, list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           incoming().conversationId == conversationId &&
+                           incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                           incoming().keys().hasAll(['conversationId', 'sender', 'text', 'messageType', 'createdAt']) &&
+                           incoming().keys().hasOnly(['conversationId', 'sender', 'text', 'messageType', 'imageUrl', 'isLiked', 'isDisliked', 'groundingSources', 'createdAt']) &&
+                           isValidChatMessage(incoming());
+
+          allow update: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           incoming().conversationId == existing().conversationId &&
+                           incoming().sender == existing().sender &&
+                           incoming().createdAt == existing().createdAt &&
+                           isValidChatMessage(incoming()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isLiked', 'isDisliked']);
+
+          allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,170 @@
+package com.example.ai
+
+enum class AppLanguage(
+    val displayLabel: String,
+    val nativeLabel: String,
+    val bcp47Tag: String?,
+    val instructionName: String
+) {
+    AUTO("Auto", "Auto", null, "the exact same language and script as the user's message"),
+    ENGLISH("English", "English", "en-US", "English"),
+    HINDI("Hindi", "हिन्दी", "hi-IN", "Hindi (Devanagari script)"),
+    URDU("Urdu", "اردو", "ur-PK", "Urdu (Perso-Arabic Urdu script)"),
+    ARABIC("Arabic", "العربية", "ar-SA", "Arabic (Arabic script)")
+}
+
+enum class VoiceIntentType {
+    IMAGE_GENERATION,
+    GREETING,
+    QUESTION_OR_EDUCATION
+}
+
+data class VoiceIntentResult(
+    val intent: VoiceIntentType,
+    val detectedLanguage: AppLanguage,
+    val imagePrompt: String = ""
+)
+
+/**
+ * Deterministic multilingual language & intent analyzer for English, Hindi, Urdu, and Arabic,
+ * paired with Gemini semantic classification for colloquial spoken commands.
+ */
+object MultilingualVoiceIntentAnalyzer {
+
+    private val urduSpecificRegex = Regex("[ٹڈڑںےہھگچپژک]")
+    private val arabicScriptRegex = Regex("[\\u0600-\\u06FF]")
+    private val devanagariRegex = Regex("[\\u0900-\\u097F]")
+
+    // Imperative image creation verbs across English, Hindi (script + Roman), Urdu (script + Roman), Arabic
+    private val imageCreationVerbs = listOf(
+        // English
+        "generate", "create", "draw", "paint", "sketch", "render", "design", "illustrate", "make me",
+        // Hindi Devanagari
+        "बनाओ", "बनाएं", "बनाइये", "बनाये", "बना दो", "बनाकर दो", "तैयार करो", "ड्रॉ करो", "पेंट करो", "जेनरेट करो", "दिखाओ",
+        // Urdu script
+        "بناؤ", "بنائیں", "بنا دو", "بنا دیں", "بنا کر دو", "بنا کر دکھاؤ", "تیار کرو", "تخلیق کرو", "ڈرا کرو",
+        // Roman Hindi / Urdu
+        "banao", "banaye", "banaiye", "bana do", "bana dein", "bana kr do", "bana kar do", "dikhao", "draw karo", "generate karo",
+        // Arabic
+        "ارسم", "أرسم", "اصنع", "انشئ", "أنشئ", "ولد", "ولّد", "صمم", "اعمل", "توليد", "إنشاء", "انشاء", "ارسم لي", "اصنع لي"
+    )
+
+    // Visual asset nouns across English, Hindi, Urdu, Arabic
+    private val imageTargetNouns = listOf(
+        // English
+        "image", "photo", "picture", "painting", "drawing", "artwork", "illustration", "wallpaper", "portrait", "sketch", "poster",
+        // Hindi
+        "तस्वीर", "फोटो", "चित्र", "इमेज", "पेंटिंग", "ड्राइंग", "स्केच", "वॉलपेपर", "दृश्य",
+        // Urdu
+        "تصویر", "فوٹو", "امیج", "پینٹنگ", "خاکہ", "منظر", "وال پیپر",
+        // Roman Hindi / Urdu
+        "tasveer", "tasvir", "taswir", "chitra", "photo", "image", "picture", "painting", "sketch", "wallpaper",
+        // Arabic
+        "صورة", "صور", "رسمة", "لوحة", "منظر", "تصميم", "خلفية", "بورتريه"
+    )
+
+    // Phrases indicating the user is asking *about* images rather than ordering image generation
+    private val educationalQuestionGuards = listOf(
+        "what is", "how does", "why does", "explain",
+        "क्या है", "क्या होता है", "कैसे काम", "समझाओ",
+        "کیا ہے", "کیسے بنتا", "وضاحت",
+        "ما هي", "ما هو", "كيف تعمل", "اشرح"
+    )
+
+    private val romanHindiMarkers = listOf(
+        "kya", "kaise", "kyun", "samjhao", "batao", "banao", "tasveer", "mujhe", "ek", "aur", "hai", "namaste", "shukriya"
+    )
+
+    private val romanUrduMarkers = listOf(
+        "kya", "kaisay", "kyun", "samjhao", "batao", "banao", "tasveer", "mujhe", "aik", "shukriya", "assalam", "khuda hafiz"
+    )
+
+    private val greetingsList = listOf(
+        "hello", "hi", "hey", "good morning", "good evening",
+        "नमस्ते", "प्रणाम", "हेलो", "नमस्कार", "namaste",
+        "السلام علیکم", "سلام", "ہیلو", "آداب", "assalamualaikum", "salam",
+        "مرحبا", "أهلا", "اهلا", "السلام عليكم", "صباح الخير", "مساء الخير", "marhaba"
+    )
+
+    fun detectLanguage(text: String, userSelectedLanguage: AppLanguage = AppLanguage.AUTO): AppLanguage {
+        if (userSelectedLanguage != AppLanguage.AUTO) {
+            return userSelectedLanguage
+        }
+        if (devanagariRegex.containsMatchIn(text)) {
+            return AppLanguage.HINDI
+        }
+        if (arabicScriptRegex.containsMatchIn(text)) {
+            return if (urduSpecificRegex.containsMatchIn(text) ||
+                text.contains("کی") || text.contains("کے") || text.contains("ہیں") || text.contains("اور") || text.contains("بناؤ")
+            ) {
+                AppLanguage.URDU
+            } else {
+                AppLanguage.ARABIC
+            }
+        }
+        val lower = text.lowercase()
+        val words = lower.split(Regex("\\s+")).toSet()
+        if (words.any { it in romanUrduMarkers } && (words.contains("aik") || words.contains("kaisay") || words.contains("assalam"))) {
+            return AppLanguage.URDU
+        }
+        if (words.any { it in romanHindiMarkers }) {
+            return AppLanguage.HINDI
+        }
+        return AppLanguage.ENGLISH
+    }
+
+    fun analyzeFast(text: String, selectedLanguage: AppLanguage = AppLanguage.AUTO): VoiceIntentResult {
+        val clean = text.trim()
+        val lower = clean.lowercase()
+        val detectedLang = detectLanguage(clean, selectedLanguage)
+
+        val isEducationalAboutImages = educationalQuestionGuards.any { lower.contains(it) || clean.contains(it) }
+        val hasVerb = imageCreationVerbs.any { lower.contains(it.lowercase()) || clean.contains(it) }
+        val hasNoun = imageTargetNouns.any { lower.contains(it.lowercase()) || clean.contains(it) }
+
+        if (!isEducationalAboutImages && hasVerb && hasNoun) {
+            return VoiceIntentResult(
+                intent = VoiceIntentType.IMAGE_GENERATION,
+                detectedLanguage = detectedLang,
+                imagePrompt = clean
+            )
+        }
+
+        // Direct strong Arabic/Hindi/Urdu/English shorthand like "draw a dragon" or "ارسم قطة" or "تस्वीर बनाओ ..."
+        val strongVisualStarts = listOf(
+            "draw ", "paint ", "sketch ", "generate an image", "create an image", "create a photo", "generate a photo",
+            "ارسم ", "أرسم ", "اصنع صورة", "ولد صورة", "ولّد صورة",
+            "تصویر بنا", "فوٹو بنا", "तस्वीर बना", "फोटो बना", "चित्र बना"
+        )
+        if (!isEducationalAboutImages && strongVisualStarts.any { lower.startsWith(it) || clean.contains(it) }) {
+            return VoiceIntentResult(
+                intent = VoiceIntentType.IMAGE_GENERATION,
+                detectedLanguage = detectedLang,
+                imagePrompt = clean
+            )
+        }
+
+        val isShortGreeting = clean.length <= 32 && greetingsList.any { lower.contains(it.lowercase()) || clean.contains(it) }
+        if (isShortGreeting) {
+            return VoiceIntentResult(
+                intent = VoiceIntentType.GREETING,
+                detectedLanguage = detectedLang
+            )
+        }
+
+        return VoiceIntentResult(
+            intent = VoiceIntentType.QUESTION_OR_EDUCATION,
+            detectedLanguage = detectedLang
+        )
+    }
+
+    /**
+     * Checks whether this text contains visual clues worth running through Gemini's semantic classifier
+     * before dispatching as plain text chat.
+     */
+    fun mightBeImplicitImageCommand(text: String): Boolean {
+        val lower = text.lowercase()
+        return imageCreationVerbs.any { lower.contains(it.lowercase()) || text.contains(it) } ||
+            imageTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) }
+    }
+}
