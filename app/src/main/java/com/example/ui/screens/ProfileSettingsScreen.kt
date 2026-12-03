@@ -9,7 +9,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,32 +27,23 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
-import androidx.compose.material.icons.filled.Brightness7
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Contrast
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,12 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,7 +67,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -153,12 +137,6 @@ fun ProfileSettingsScreen(
     val signInColor = themeColorPreference.colorFor(ButtonColorTarget.GOOGLE_SIGN_IN_BUTTON)
     val signOutColor = themeColorPreference.colorFor(ButtonColorTarget.SIGN_OUT_BUTTON)
     val mainActionColor = themeColorPreference.colorFor(ButtonColorTarget.MAIN_ACTION_BUTTONS)
-    val sendColor = themeColorPreference.colorFor(ButtonColorTarget.SEND_BUTTON)
-    val plusColor = themeColorPreference.colorFor(ButtonColorTarget.PLUS_BUTTON)
-    val playAudioColor = themeColorPreference.colorFor(ButtonColorTarget.PLAY_AUDIO_BUTTON)
-
-    var selectedTarget by remember { mutableStateOf(ButtonColorTarget.SEND_BUTTON) }
-    var applyToAllMode by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -732,329 +710,6 @@ fun ProfileSettingsScreen(
                     }
                 }
 
-                // 5. THEME & COLOR SETTINGS SECTION (6 colors x 6 button targets)
-                item {
-                    SettingsSectionCard(
-                        title = "Theme & Color Settings",
-                        trailingAction = {
-                            TextButton(
-                                onClick = onResetColors,
-                                modifier = Modifier.testTag("reset_colors_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.RestartAlt,
-                                    contentDescription = "Reset Colors",
-                                    tint = palette.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Reset",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.textSecondary
-                                )
-                            }
-                        }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SettingsIconBadge(
-                                icon = Icons.Default.Palette,
-                                tint = NeonPurple,
-                                bg = palette.tintedAccentSurface
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Global Button Color Customization",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "Changes save automatically and apply immediately",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.textSecondary
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = !themeSaveNotice.isNullOrBlank(),
-                            enter = fadeIn(),
-                            exit = fadeOut()
-                        ) {
-                            if (!themeSaveNotice.isNullOrBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = palette.successSurface,
-                                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 10.dp)
-                                        .clickable { onDismissThemeNotice() }
-                                        .testTag("theme_save_notice")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = "Saved",
-                                            tint = SuccessGreen,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = themeSaveNotice,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = palette.textPrimary,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Target Selector Row
-                        Text(
-                            text = "Select Button to Customize",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            ButtonColorTarget.entries.forEach { target ->
-                                val isTargetSelected = !applyToAllMode && selectedTarget == target
-                                val currentChoice = themeColorPreference.colorFor(target)
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isTargetSelected) palette.selectedCardBg else palette.surfaceVariant,
-                                    border = BorderStroke(
-                                        width = if (isTargetSelected) 1.5.dp else 1.dp,
-                                        color = if (isTargetSelected) NeonBlue else palette.border
-                                    ),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            applyToAllMode = false
-                                            selectedTarget = target
-                                        }
-                                        .testTag("color_target_${target.name.lowercase()}")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clip(CircleShape)
-                                                .background(currentChoice.containerColor)
-                                                .border(1.dp, currentChoice.borderColor, CircleShape)
-                                        )
-                                        Spacer(modifier = Modifier.width(7.dp))
-                                        Text(
-                                            text = target.displayName,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (isTargetSelected) FontWeight.Bold else FontWeight.Medium
-                                            ),
-                                            color = palette.textPrimary
-                                        )
-                                    }
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (applyToAllMode) palette.tintedAccentSurface else palette.surfaceVariant,
-                                border = BorderStroke(
-                                    width = if (applyToAllMode) 1.5.dp else 1.dp,
-                                    color = if (applyToAllMode) NeonPurple else palette.border
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { applyToAllMode = true }
-                                    .testTag("color_target_all")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Palette,
-                                        contentDescription = null,
-                                        tint = NeonPurple,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "All Buttons",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = if (applyToAllMode) FontWeight.Bold else FontWeight.Medium
-                                        ),
-                                        color = palette.textPrimary
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = if (applyToAllMode) {
-                                "Apply one color across all six button groups"
-                            } else {
-                                selectedTarget.description
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // 6 Selectable Color Cards: Blue, Green, Purple, White, Black, Pink
-                        val activeChoiceForTarget = if (applyToAllMode) {
-                            null
-                        } else {
-                            themeColorPreference.colorFor(selectedTarget)
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ButtonColorChoice.entries.chunked(3).forEach { rowChoices ->
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    rowChoices.forEach { choice ->
-                                        val isChoiceActive = activeChoiceForTarget == choice
-                                        ColorChoiceCard(
-                                            choice = choice,
-                                            isSelected = isChoiceActive,
-                                            onClick = {
-                                                if (applyToAllMode) {
-                                                    onApplyColorToAll(choice)
-                                                } else {
-                                                    onSelectButtonColor(selectedTarget, choice)
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("color_choice_${choice.id}")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        // Live Preview Bar showing all customized button styles
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surfaceVariant,
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = "Live Button Preview",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.textSecondary
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                ) {
-                                    // Send Preview
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(sendColor.containerColor)
-                                            .border(1.dp, sendColor.borderColor, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "Send Preview",
-                                            tint = sendColor.contentColor,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                    }
-
-                                    // Plus Preview
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(plusColor.containerColor)
-                                            .border(1.dp, plusColor.borderColor, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Add,
-                                            contentDescription = "Plus Preview",
-                                            tint = plusColor.contentColor,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-
-                                    // Play Audio Preview
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = playAudioColor.containerColor,
-                                        border = BorderStroke(1.dp, playAudioColor.borderColor)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                                contentDescription = null,
-                                                tint = playAudioColor.contentColor,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Play Audio",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = playAudioColor.contentColor
-                                            )
-                                        }
-                                    }
-
-                                    // Main Action Preview
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = mainActionColor.containerColor,
-                                        border = BorderStroke(1.dp, mainActionColor.borderColor)
-                                    ) {
-                                        Text(
-                                            text = "Action",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = mainActionColor.contentColor,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // Footer attribution
                 item {
                     Text(
@@ -1127,62 +782,5 @@ private fun SettingsIconBadge(
             tint = tint,
             modifier = Modifier.size(20.dp)
         )
-    }
-}
-
-@Composable
-private fun ColorChoiceCard(
-    choice: ButtonColorChoice,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = NeonTheme.palette
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isSelected) palette.selectedCardBg else palette.surfaceVariant,
-        border = BorderStroke(
-            width = if (isSelected) 2.dp else 1.dp,
-            color = if (isSelected) NeonBlue else palette.border
-        ),
-        shadowElevation = if (isSelected) 3.dp else 0.dp,
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(choice.containerColor)
-                    .border(
-                        width = if (choice == ButtonColorChoice.WHITE) 1.5.dp else 1.dp,
-                        color = choice.borderColor,
-                        shape = CircleShape
-                    )
-            ) {
-                if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Selected ${choice.displayName}",
-                        tint = choice.contentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = choice.displayName,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                ),
-                color = palette.textPrimary
-            )
-        }
     }
 }

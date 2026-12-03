@@ -80,9 +80,29 @@ class VoiceOutputManager(context: Context) {
     // Preserved for instant Replay after completion or Stop
     private var lastMessageKey: String = ""
     private var lastRawText: String = ""
+    private var lastLanguageHint: AppLanguage = AppLanguage.AUTO
+
+    // Pins the resolved Voice.name per (AiVoiceOption.id, languageCode) so chunks and consecutive
+    // replies never alternate randomly between male and female voices from TTS HashSet order.
+    private val pinnedVoiceByProfile = mutableMapOf<Pair<String, String>, String>()
 
     private data class VoiceSelection(
         val voice: Voice?,
+        val matchedGenderDistinctly: Boolean
+    )
+
+    data class VoiceDescriptor(
+        val name: String,
+        val localeLanguage: String,
+        val localeCountry: String,
+        val quality: Int,
+        val latency: Int,
+        val isNetworkConnectionRequired: Boolean,
+        val features: Set<String> = emptySet()
+    )
+
+    data class VoiceSelectionResult(
+        val selectedVoiceName: String?,
         val matchedGenderDistinctly: Boolean
     )
 
@@ -213,12 +233,21 @@ class VoiceOutputManager(context: Context) {
         }
     }
 
-    fun previewVoice(voiceOption: AiVoiceOption) {
+    fun previewVoice(
+        voiceOption: AiVoiceOption,
+        language: AppLanguage = AppLanguage.ENGLISH
+    ) {
+        val previewLanguage = if (language == AppLanguage.HINDI) AppLanguage.HINDI else AppLanguage.ENGLISH
+        val sampleText = if (previewLanguage == AppLanguage.HINDI) {
+            voiceOption.hindiSamplePreviewText()
+        } else {
+            voiceOption.samplePreviewText
+        }
         speakText(
-            text = voiceOption.samplePreviewText,
+            text = sampleText,
             utteranceKey = "preview_${voiceOption.id}",
             voiceOption = voiceOption,
-            language = AppLanguage.ENGLISH,
+            language = previewLanguage,
             isPreview = true
         )
     }
@@ -233,7 +262,12 @@ class VoiceOutputManager(context: Context) {
         if (cleanText.isBlank()) return
         lastMessageKey = messageId
         lastRawText = cleanText
-        val detectedLang = MultilingualVoiceIntentAnalyzer.detectLanguage(cleanText, languageHint)
+        lastLanguageHint = languageHint
+        val detectedLang = if (languageHint != AppLanguage.AUTO) {
+            languageHint
+        } else {
+            MultilingualVoiceIntentAnalyzer.detectLanguage(cleanText, AppLanguage.AUTO)
+        }
         speakText(
             text = cleanText,
             utteranceKey = messageId,
@@ -243,12 +277,16 @@ class VoiceOutputManager(context: Context) {
         )
     }
 
-    fun replayLast(voiceOption: AiVoiceOption) {
+    fun replayLast(
+        voiceOption: AiVoiceOption,
+        languageHint: AppLanguage = lastLanguageHint
+    ) {
         if (lastMessageKey.isNotBlank() && lastRawText.isNotBlank()) {
             speakMessage(
                 messageId = lastMessageKey,
                 rawText = lastRawText,
-                voiceOption = voiceOption
+                voiceOption = voiceOption,
+                languageHint = languageHint
             )
         }
     }
@@ -300,7 +338,7 @@ class VoiceOutputManager(context: Context) {
             return
         }
 
-        // Re-apply active voice & pitch before speaking chunk to guarantee profile consistency
+        // Re-apply active voice & pitch before every chunk to guarantee language & profile lock
         applyVoiceProfile(activeVoiceOption, activeLanguage)
 
         _playbackState.value = SpeechPlaybackState.Speaking(
@@ -352,6 +390,7 @@ class VoiceOutputManager(context: Context) {
         if (current is SpeechPlaybackState.Paused && activeChunks.isNotEmpty()) {
             val targetVoice = voiceOverride ?: current.voiceOption
             activeVoiceOption = targetVoice
+            activeLanguage = current.language
             if (isTtsReady) {
                 requestSpeechAudioFocus()
                 applyVoiceProfile(targetVoice, current.language)
@@ -423,11 +462,12 @@ class VoiceOutputManager(context: Context) {
         val resolvedLocale = resolveBestLocale(engine, language)
         val selection = selectBestSystemVoice(engine, option, resolvedLocale)
 
-        // Apply voice / locale FIRST so pitch and rate aren't reset by engine state changes
-        if (selection.voice != null) {
+        // Enforce strict locale first so Hindi (hi-IN) is never left in English mode
+        runCatching { engine.language = resolvedLocale }
+        if (selection.voice != null &&
+            selection.voice.locale.language.equals(resolvedLocale.language, ignoreCase = true)
+        ) {
             runCatching { engine.voice = selection.voice }
-        } else {
-            runCatching { engine.language = resolvedLocale }
         }
 
         val targetPitch = if (selection.matchedGenderDistinctly) {
@@ -435,16 +475,30 @@ class VoiceOutputManager(context: Context) {
         } else {
             option.fallbackNoGenderPackPitch
         }
-        engine.setPitch(targetPitch.coerceIn(0.55f, 1.75f))
+        engine.setPitch(targetPitch.coerceIn(0.50f, 1.75f))
         engine.setSpeechRate(option.ttsSpeechRate.coerceIn(0.75f, 1.35f))
     }
 
     private fun resolveBestLocale(engine: TextToSpeech, language: AppLanguage): Locale {
+        // Strict Hindi lock: never silently downgrade Hindi (hi-IN) back to Locale.US
+        if (language == AppLanguage.HINDI) {
+            val hindiIn = Locale.forLanguageTag("hi-IN")
+            val status = runCatching { engine.isLanguageAvailable(hindiIn) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (status >= TextToSpeech.LANG_AVAILABLE) {
+                return hindiIn
+            }
+            val hiOnly = Locale("hi")
+            val hiOnlyStatus = runCatching { engine.isLanguageAvailable(hiOnly) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            return if (hiOnlyStatus >= TextToSpeech.LANG_AVAILABLE) hiOnly else hindiIn
+        }
+
         val candidates: List<Locale> = when (language) {
-            AppLanguage.HINDI -> listOf(Locale("hi", "IN"), Locale.US)
-            AppLanguage.URDU -> listOf(Locale("ur", "PK"), Locale("ur"), Locale("hi", "IN"), Locale.US)
+            AppLanguage.HINDI -> listOf(Locale.forLanguageTag("hi-IN"))
+            AppLanguage.URDU -> listOf(Locale("ur", "PK"), Locale("ur"), Locale.forLanguageTag("hi-IN"), Locale.US)
             AppLanguage.ARABIC -> listOf(Locale("ar", "SA"), Locale("ar"), Locale.US)
-            AppLanguage.ENGLISH, AppLanguage.AUTO -> listOf(Locale.US, Locale.UK)
+            AppLanguage.ENGLISH, AppLanguage.AUTO -> listOf(Locale.US, Locale.UK, Locale("en", "IN"))
         }
 
         for (candidate in candidates) {
@@ -462,94 +516,178 @@ class VoiceOutputManager(context: Context) {
         option: AiVoiceOption,
         locale: Locale
     ): VoiceSelection {
-        val allVoices = runCatching { engine.voices }.getOrNull().orEmpty()
-        val offlineMatchingLocale = allVoices.filter { voice ->
-            voice.locale.language == locale.language && !voice.isNetworkConnectionRequired
+        val allVoices = runCatching { engine.voices }.getOrNull().orEmpty().toList()
+        if (allVoices.isEmpty()) return VoiceSelection(null, matchedGenderDistinctly = false)
+
+        val descriptors = allVoices.map { voice ->
+            VoiceDescriptor(
+                name = voice.name,
+                localeLanguage = voice.locale.language,
+                localeCountry = voice.locale.country,
+                quality = voice.quality,
+                latency = voice.latency,
+                isNetworkConnectionRequired = voice.isNetworkConnectionRequired,
+                features = voice.features.orEmpty()
+            )
         }
-        val pool = if (offlineMatchingLocale.isNotEmpty()) {
-            offlineMatchingLocale
-        } else {
-            allVoices.filter { it.locale.language == locale.language }
-        }
 
-        if (pool.isEmpty()) return VoiceSelection(null, matchedGenderDistinctly = false)
-
-        val sortedByQuality = pool.sortedByDescending { it.quality }
-
-        return when (option.preferredGenderHint) {
-            VoiceGenderHint.MALE -> {
-                val maleVoice = sortedByQuality.firstOrNull { isLikelyMaleVoice(it.name) }
-                if (maleVoice != null) {
-                    VoiceSelection(maleVoice, matchedGenderDistinctly = true)
-                } else {
-                    // No dedicated male voice pack installed -> keep neutral/default voice and use strong lower pitch
-                    VoiceSelection(sortedByQuality.firstOrNull(), matchedGenderDistinctly = false)
+        val pinKey = option.id to locale.language.lowercase()
+        val pinnedName = pinnedVoiceByProfile[pinKey]
+        if (pinnedName != null) {
+            val pinnedVoice = allVoices.firstOrNull {
+                it.name == pinnedName && it.locale.language.equals(locale.language, ignoreCase = true)
+            }
+            if (pinnedVoice != null) {
+                val matched = when (option.preferredGenderHint) {
+                    VoiceGenderHint.MALE -> isLikelyMaleVoice(pinnedVoice.name, pinnedVoice.features.orEmpty())
+                    VoiceGenderHint.FEMALE -> isLikelyFemaleVoice(pinnedVoice.name, pinnedVoice.features.orEmpty())
+                    VoiceGenderHint.CHILD -> false
+                    VoiceGenderHint.NEUTRAL -> true
                 }
-            }
-            VoiceGenderHint.FEMALE -> {
-                val femaleVoice = sortedByQuality.firstOrNull { isLikelyFemaleVoice(it.name) }
-                if (femaleVoice != null) {
-                    VoiceSelection(femaleVoice, matchedGenderDistinctly = true)
-                } else {
-                    VoiceSelection(sortedByQuality.firstOrNull(), matchedGenderDistinctly = false)
-                }
-            }
-            VoiceGenderHint.CHILD -> {
-                // Child voices should never start from a bass male voice; prefer higher-register female/light voice + 1.46x pitch
-                val brightBase = sortedByQuality.firstOrNull { isLikelyFemaleVoice(it.name) }
-                    ?: sortedByQuality.firstOrNull { !isLikelyMaleVoice(it.name) }
-                    ?: sortedByQuality.firstOrNull()
-                VoiceSelection(brightBase, matchedGenderDistinctly = false)
-            }
-            VoiceGenderHint.NEUTRAL -> {
-                val preferred = sortedByQuality.firstOrNull { v ->
-                    v.locale.country.equals(locale.country, ignoreCase = true)
-                } ?: sortedByQuality.firstOrNull()
-                VoiceSelection(preferred, matchedGenderDistinctly = true)
+                return VoiceSelection(pinnedVoice, matchedGenderDistinctly = matched)
             }
         }
-    }
 
-    private fun isLikelyMaleVoice(rawName: String): Boolean {
-        val n = rawName.lowercase()
-        if (isExplicitFemaleToken(n)) return false
-        return n.contains("#male") ||
-            n.contains("male") ||
-            n.contains("-m-") ||
-            n.contains("_m_") ||
-            n.contains("-iom-") ||
-            n.contains("-iol-") ||
-            n.contains("-tpd-") ||
-            n.contains("-iog-") ||
-            n.contains("-rjs-") ||
-            n.contains("-dma-")
-    }
-
-    private fun isLikelyFemaleVoice(rawName: String): Boolean {
-        val n = rawName.lowercase()
-        if (isExplicitMaleToken(n)) return false
-        return isExplicitFemaleToken(n)
-    }
-
-    private fun isExplicitMaleToken(n: String): Boolean {
-        return (n.contains("#male") || n.contains("-m-") || n.contains("_m_") ||
-            n.contains("-iom-") || n.contains("-iol-") || n.contains("-tpd-") || n.contains("-iog-")) &&
-            !n.contains("female")
-    }
-
-    private fun isExplicitFemaleToken(n: String): Boolean {
-        return n.contains("female") ||
-            n.contains("#female") ||
-            n.contains("-f-") ||
-            n.contains("_f_") ||
-            n.contains("-sfg-") ||
-            n.contains("-iob-") ||
-            n.contains("-iof-") ||
-            n.contains("-tpf-") ||
-            n.contains("-slp-")
+        val selectionResult = selectBestVoiceDescriptor(
+            descriptors = descriptors,
+            option = option,
+            localeLanguage = locale.language,
+            localeCountry = locale.country
+        )
+        val chosenVoice = selectionResult.selectedVoiceName?.let { chosenName ->
+            allVoices.firstOrNull { it.name == chosenName }
+        }
+        if (chosenVoice != null) {
+            pinnedVoiceByProfile[pinKey] = chosenVoice.name
+        }
+        return VoiceSelection(chosenVoice, matchedGenderDistinctly = selectionResult.matchedGenderDistinctly)
     }
 
     companion object {
+        internal fun resolveTargetLocaleTag(language: AppLanguage): String {
+            return when (language) {
+                AppLanguage.HINDI -> "hi-IN"
+                AppLanguage.URDU -> "ur-PK"
+                AppLanguage.ARABIC -> "ar-SA"
+                AppLanguage.ENGLISH, AppLanguage.AUTO -> "en-US"
+            }
+        }
+
+        internal fun selectBestVoiceDescriptor(
+            descriptors: List<VoiceDescriptor>,
+            option: AiVoiceOption,
+            localeLanguage: String,
+            localeCountry: String = ""
+        ): VoiceSelectionResult {
+            val matchingLocale = descriptors.filter {
+                it.localeLanguage.equals(localeLanguage, ignoreCase = true)
+            }
+            if (matchingLocale.isEmpty()) {
+                return VoiceSelectionResult(selectedVoiceName = null, matchedGenderDistinctly = false)
+            }
+
+            val offlineMatchingLocale = matchingLocale.filter { !it.isNetworkConnectionRequired }
+            val pool = if (offlineMatchingLocale.isNotEmpty()) offlineMatchingLocale else matchingLocale
+
+            // Deterministic ordering prevents Android Set<Voice> hash randomness from flipping voices
+            val deterministicPool = pool.sortedWith(
+                compareByDescending<VoiceDescriptor> { it.quality }
+                    .thenBy { it.latency }
+                    .thenBy { it.name }
+            )
+
+            return when (option.preferredGenderHint) {
+                VoiceGenderHint.MALE -> {
+                    val maleVoice = deterministicPool.firstOrNull {
+                        isLikelyMaleVoice(it.name, it.features)
+                    }
+                    if (maleVoice != null) {
+                        VoiceSelectionResult(maleVoice.name, matchedGenderDistinctly = true)
+                    } else {
+                        val nonFemaleFallback = deterministicPool.firstOrNull {
+                            !isLikelyFemaleVoice(it.name, it.features)
+                        } ?: deterministicPool.lastOrNull()
+                        VoiceSelectionResult(nonFemaleFallback?.name, matchedGenderDistinctly = false)
+                    }
+                }
+                VoiceGenderHint.FEMALE -> {
+                    val femaleVoice = deterministicPool.firstOrNull {
+                        isLikelyFemaleVoice(it.name, it.features)
+                    }
+                    if (femaleVoice != null) {
+                        VoiceSelectionResult(femaleVoice.name, matchedGenderDistinctly = true)
+                    } else {
+                        val nonMaleFallback = deterministicPool.firstOrNull {
+                            !isLikelyMaleVoice(it.name, it.features)
+                        } ?: deterministicPool.firstOrNull()
+                        VoiceSelectionResult(nonMaleFallback?.name, matchedGenderDistinctly = false)
+                    }
+                }
+                VoiceGenderHint.CHILD -> {
+                    val brightBase = deterministicPool.firstOrNull {
+                        isLikelyFemaleVoice(it.name, it.features)
+                    } ?: deterministicPool.firstOrNull {
+                        !isLikelyMaleVoice(it.name, it.features)
+                    } ?: deterministicPool.firstOrNull()
+                    VoiceSelectionResult(brightBase?.name, matchedGenderDistinctly = false)
+                }
+                VoiceGenderHint.NEUTRAL -> {
+                    val countryPool = if (localeCountry.isNotBlank()) {
+                        deterministicPool.filter {
+                            it.localeCountry.equals(localeCountry, ignoreCase = true)
+                        }.ifEmpty { deterministicPool }
+                    } else {
+                        deterministicPool
+                    }
+                    val chosen = countryPool.firstOrNull()
+                    VoiceSelectionResult(chosen?.name, matchedGenderDistinctly = chosen != null)
+                }
+            }
+        }
+
+        internal fun isLikelyMaleVoice(rawName: String, features: Set<String> = emptySet()): Boolean {
+            val n = rawName.lowercase()
+            val featureText = features.joinToString(" ").lowercase()
+            if (isExplicitFemaleToken(n, featureText)) return false
+            return isExplicitMaleToken(n, featureText) || n.contains("male")
+        }
+
+        internal fun isLikelyFemaleVoice(rawName: String, features: Set<String> = emptySet()): Boolean {
+            val n = rawName.lowercase()
+            val featureText = features.joinToString(" ").lowercase()
+            if (isExplicitMaleToken(n, featureText)) return false
+            return isExplicitFemaleToken(n, featureText)
+        }
+
+        private fun isExplicitMaleToken(n: String, featureText: String): Boolean {
+            if (featureText.contains("male") && !featureText.contains("female")) return true
+            if (n.contains("female")) return false
+            val maleTokens = listOf(
+                "#male", "-male", "_male", "male_", "male-", "-m-", "_m_",
+                // Google TTS Male voices (en-US, en-GB, en-AU, en-IN, hi-IN, ur-PK, ar-XA)
+                "-iom-", "-iol-", "-tpd-", "-rjs-", "-dma-",
+                "-hid-", "-hie-",
+                "-enc-", "-end-", "-gbb-", "-gbd-", "-aub-", "-aud-", "-urd-", "-ard-",
+                // Named Android / Samsung / OEM male voices
+                "prabhat", "madhur", "rishi", "david", "mark", "george", "daniel"
+            )
+            return maleTokens.any { n.contains(it) }
+        }
+
+        private fun isExplicitFemaleToken(n: String, featureText: String): Boolean {
+            if (featureText.contains("female")) return true
+            val femaleTokens = listOf(
+                "female", "#female", "-female", "_female", "female_", "female-", "-f-", "_f_",
+                // Google TTS Female voices (en-US, en-GB, en-AU, en-IN, hi-IN, ur-PK, ar-XA)
+                "-sfg-", "-iob-", "-iof-", "-iog-", "-tpf-", "-tpc-", "-slp-",
+                "-hia-", "-hic-", "-cfn-",
+                "-ena-", "-enb-", "-ene-", "-gba-", "-gbc-", "-aua-", "-auc-", "-ura-", "-ara-",
+                // Named Android / Samsung / OEM female voices
+                "swara", "heera", "kalpana", "lekha", "neerja", "samantha", "karen"
+            )
+            return femaleTokens.any { n.contains(it) }
+        }
+
         internal fun stripMarkdownForSpeech(raw: String): String {
             return raw
                 .replace(Regex("```[\\s\\S]*?```"), " Code snippet omitted. ")

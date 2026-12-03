@@ -9,6 +9,8 @@ import android.util.Base64
 import android.util.Log
 import com.example.config.CreatorIdentityConfig
 import com.example.data.ApiKeyPreferencesStore
+import com.example.data.MemoryTurn
+import com.example.data.PermanentMemoryStore
 import com.example.model.AiVoiceOption
 import com.example.model.AttachmentType
 import com.example.model.ChatMessage
@@ -85,7 +87,8 @@ data class VideoStoryboardResult(
 
 class GeminiAiService(
     private val context: Context,
-    private val apiKeyStore: ApiKeyPreferencesStore = ApiKeyPreferencesStore(context)
+    private val apiKeyStore: ApiKeyPreferencesStore = ApiKeyPreferencesStore(context),
+    private val permanentMemoryStore: PermanentMemoryStore = PermanentMemoryStore(context)
 ) {
 
     private val restClient: OkHttpClient by lazy {
@@ -98,18 +101,25 @@ class GeminiAiService(
 
     fun hasSavedGeminiApiKey(): Boolean = apiKeyStore.loadSync().hasValidGeminiKey
 
+    private fun buildFullSystemInstruction(
+        voiceOption: AiVoiceOption,
+        targetLanguage: AppLanguage
+    ): String {
+        val base = CreatorIdentityConfig.buildSystemInstructionBlock(
+            voiceStylePrompt = voiceOption.stylePrompt,
+            targetLanguageInstruction = targetLanguage.instructionName
+        )
+        val memoryBlock = permanentMemoryStore.buildMemorySystemPrompt()
+        return "$base\n\n$memoryBlock"
+    }
+
     private fun buildTextModelsForVoice(
         voiceOption: AiVoiceOption,
         targetLanguage: AppLanguage = AppLanguage.AUTO,
         enableSearchGrounding: Boolean = false
     ): List<NamedGenerativeModel> {
         val instruction = content {
-            text(
-                CreatorIdentityConfig.buildSystemInstructionBlock(
-                    voiceStylePrompt = voiceOption.stylePrompt,
-                    targetLanguageInstruction = targetLanguage.instructionName
-                )
-            )
+            text(buildFullSystemInstruction(voiceOption, targetLanguage))
         }
         val baseModels = listOf(
             NamedGenerativeModel(
@@ -246,12 +256,16 @@ class GeminiAiService(
             val langStr = obj.optString("language", "")
             val engPrompt = obj.optString("english_image_prompt", "").trim()
 
-            val resolvedLang = when (langStr.lowercase()) {
-                "hi" -> AppLanguage.HINDI
-                "ur" -> AppLanguage.URDU
-                "ar" -> AppLanguage.ARABIC
-                "en" -> AppLanguage.ENGLISH
-                else -> fastResult.detectedLanguage
+            val resolvedLang = if (selectedLanguage != AppLanguage.AUTO) {
+                selectedLanguage
+            } else {
+                when (langStr.lowercase()) {
+                    "hi" -> AppLanguage.HINDI
+                    "ur" -> AppLanguage.URDU
+                    "ar" -> AppLanguage.ARABIC
+                    "en" -> AppLanguage.ENGLISH
+                    else -> fastResult.detectedLanguage
+                }
             }
 
             val resolvedIntent = when (intentStr.uppercase()) {
@@ -355,21 +369,37 @@ class GeminiAiService(
         onStatusUpdate: ((String) -> Unit)? = null
     ): Flow<String> = flow {
         val resolvedLang = MultilingualVoiceIntentAnalyzer.detectLanguage(prompt, targetLanguage)
+        permanentMemoryStore.extractAndRemember(prompt)
+
         val textChatModels = buildTextModelsForVoice(
             voiceOption = voiceOption,
             targetLanguage = resolvedLang,
             enableSearchGrounding = enableSearchGrounding
         )
-        val historyContents = mutableListOf<Content>()
 
-        // Take last 10 messages for context window
-        val recentHistory = history.takeLast(10)
-        for (msg in recentHistory) {
+        val effectiveHistoryMessages: List<ChatMessage> = if (history.size >= 2) {
+            history.takeLast(20)
+        } else {
+            val persistent = permanentMemoryStore.loadHistory().mapIndexed { idx, turn ->
+                ChatMessage(
+                    id = "mem_$idx",
+                    conversationId = "permanent_memory",
+                    sender = if (turn.role == "user") ChatMessage.SENDER_USER else ChatMessage.SENDER_MODEL,
+                    text = turn.text
+                )
+            }
+            (persistent + history).takeLast(20)
+        }
+
+        val historyContents = mutableListOf<Content>()
+        for (msg in effectiveHistoryMessages) {
             val role = if (msg.sender == ChatMessage.SENDER_USER) "user" else "model"
             if (msg.text.isNotBlank()) {
                 historyContents.add(content(role) { text(msg.text) })
             }
         }
+
+        permanentMemoryStore.recordTurn("user", prompt)
 
         val augmentedPrompt = if (enableSearchGrounding) {
             "$prompt\n\n[Instruction: Use live web context where helpful for recent events, facts, locations, or real-time topics and cite key sources.]"
@@ -411,12 +441,9 @@ class GeminiAiService(
             onStatusUpdate?.invoke("Using your saved Gemini API key for $taskLabel...")
             val restResult = generateTextViaSavedKey(
                 apiKey = savedKeyFirst,
-                systemInstructionText = CreatorIdentityConfig.buildSystemInstructionBlock(
-                    voiceStylePrompt = voiceOption.stylePrompt,
-                    targetLanguageInstruction = resolvedLang.instructionName
-                ),
+                systemInstructionText = buildFullSystemInstruction(voiceOption, resolvedLang),
                 prompt = augmentedPrompt,
-                history = recentHistory,
+                history = effectiveHistoryMessages,
                 attachmentBitmap = attachmentBitmap,
                 inlineMediaBytes = inlineMediaBytes,
                 inlineMediaMimeType = inlineMediaMimeType,
@@ -424,6 +451,7 @@ class GeminiAiService(
             )
             val restText = restResult.getOrNull()
             if (!restText.isNullOrBlank()) {
+                permanentMemoryStore.recordTurn("model", restText)
                 onStatusUpdate?.invoke("")
                 emit(restText)
                 return@flow
@@ -488,8 +516,10 @@ class GeminiAiService(
                                         append("\n• ").append(title).append(" — ").append(uri)
                                     }
                                 }
+                                streamedBuilder.append(citationBlock)
                                 emit(citationBlock)
                             }
+                            permanentMemoryStore.recordTurn("model", streamedBuilder.toString())
                             succeeded = true
                             break@modelLoop
                         } else {
@@ -554,12 +584,9 @@ class GeminiAiService(
             if (ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKeySecond) && savedKeyFirst.isBlank()) {
                 val restResult = generateTextViaSavedKey(
                     apiKey = savedKeySecond,
-                    systemInstructionText = CreatorIdentityConfig.buildSystemInstructionBlock(
-                        voiceStylePrompt = voiceOption.stylePrompt,
-                        targetLanguageInstruction = resolvedLang.instructionName
-                    ),
+                    systemInstructionText = buildFullSystemInstruction(voiceOption, resolvedLang),
                     prompt = augmentedPrompt,
-                    history = recentHistory,
+                    history = effectiveHistoryMessages,
                     attachmentBitmap = attachmentBitmap,
                     inlineMediaBytes = inlineMediaBytes,
                     inlineMediaMimeType = inlineMediaMimeType,
@@ -567,6 +594,7 @@ class GeminiAiService(
                 )
                 val restText = restResult.getOrNull()
                 if (!restText.isNullOrBlank()) {
+                    permanentMemoryStore.recordTurn("model", restText)
                     onStatusUpdate?.invoke("")
                     emit(restText)
                     succeeded = true
@@ -584,6 +612,7 @@ class GeminiAiService(
                 )
                 onStatusUpdate?.invoke("")
                 val fullText = fallbackData.first
+                permanentMemoryStore.recordTurn("model", fullText)
                 val chunkSize = 40
                 var offset = 0
                 while (offset < fullText.length) {
@@ -977,11 +1006,12 @@ class GeminiAiService(
         val hasSavedKey = ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKey)
         try {
             val resolvedLang = MultilingualVoiceIntentAnalyzer.detectLanguage(prompt, targetLanguage)
+            permanentMemoryStore.extractAndRemember(prompt)
             val textModels = buildTextModelsForVoice(voiceOption, resolvedLang)
             val storyboardPrompt = """
                 The user requested to create a video for: "$prompt"
                 Respond clearly in ${resolvedLang.instructionName}.
-                Begin with one helpful line noting that direct MP4 video rendering is not supported natively in mobile AI Logic yet, so you have created a complete scene-by-scene AI Video Production Storyboard (shots, camera motion, lighting, duration, audio/narration cues) plus a cinematic opening keyframe preview below.
+                Provide a complete, scene-by-scene cinematic video production script and storyboard (shots, visual prompts, camera angles, lighting, duration, and background music mood) plus a cinematic opening keyframe preview below.
                 Format clearly with numbered Scenes (0s-3s, 3s-6s, 6s-10s, etc.).
             """.trimIndent()
 
@@ -998,10 +1028,7 @@ class GeminiAiService(
                 onStatusUpdate?.invoke("Creating video storyboard with your added Gemini API key...")
                 val restStoryboard = generateTextViaSavedKey(
                     apiKey = savedKey,
-                    systemInstructionText = CreatorIdentityConfig.buildSystemInstructionBlock(
-                        voiceStylePrompt = voiceOption.stylePrompt,
-                        targetLanguageInstruction = resolvedLang.instructionName
-                    ),
+                    systemInstructionText = buildFullSystemInstruction(voiceOption, resolvedLang),
                     prompt = storyboardPrompt,
                     history = emptyList(),
                     attachmentBitmap = attachmentBitmap,
@@ -1708,6 +1735,11 @@ class GeminiAiService(
     ): Pair<String, String?> {
         val trimmed = prompt.trim()
         val lower = trimmed.lowercase()
+
+        val memoryRecallReply = permanentMemoryStore.matchMemoryQuestionResponse(trimmed, targetLanguage)
+        if (!memoryRecallReply.isNullOrBlank()) {
+            return Pair(memoryRecallReply, null)
+        }
 
         var wikiSummary: Pair<String, String>? = null
         val isFactualOrSearchQuery = enableSearchGrounding ||

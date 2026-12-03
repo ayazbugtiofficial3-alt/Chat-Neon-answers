@@ -52,19 +52,38 @@ class ProfileLocalStore(private val context: Context) {
         )
     }
 
+    fun hasPendingCloudSync(userId: String?): Boolean {
+        val scope = scopeId(userId)
+        return prefs.getBoolean("${scope}_pending_cloud_sync", false)
+    }
+
+    fun markCloudSynced(userId: String?) {
+        val scope = scopeId(userId)
+        prefs.edit().putBoolean("${scope}_pending_cloud_sync", false).commit()
+    }
+
+    fun getUpdatedAtMsSync(userId: String?): Long {
+        val scope = scopeId(userId)
+        return prefs.getLong("${scope}_updated_ms", 0L)
+    }
+
     fun saveProfile(
         userId: String?,
         displayName: String?,
         photoUrl: String?,
-        email: String?
+        email: String?,
+        markPendingCloudSync: Boolean = false
     ): UserProfile {
         val scope = scopeId(userId)
-        val nowSec = (System.currentTimeMillis() / 1000L).coerceAtLeast(1L)
+        val nowMs = System.currentTimeMillis()
+        val nowSec = (nowMs / 1000L).coerceAtLeast(1L)
         prefs.edit().apply {
             if (!displayName.isNullOrBlank()) putString("${scope}_display_name", displayName.trim())
             if (!photoUrl.isNullOrBlank()) putString("${scope}_photo_url", photoUrl.trim())
             if (!email.isNullOrBlank()) putString("${scope}_email", email.trim())
             putLong("${scope}_updated_sec", nowSec)
+            putLong("${scope}_updated_ms", nowMs)
+            putBoolean("${scope}_pending_cloud_sync", markPendingCloudSync)
         }.commit()
 
         return UserProfile(

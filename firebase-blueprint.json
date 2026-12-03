@@ -87,32 +87,37 @@
         },
         "sendButtonColor": {
           "type": "string",
-          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
           "description": "Selected color for Send Button"
         },
         "plusButtonColor": {
           "type": "string",
-          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
           "description": "Selected color for Plus Button"
+        },
+        "chatBubbleColor": {
+          "type": "string",
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
+          "description": "Selected color for Chat Bubbles"
         },
         "googleSignInButtonColor": {
           "type": "string",
-          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
           "description": "Selected color for Google Sign-In Button"
         },
         "signOutButtonColor": {
           "type": "string",
-          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
           "description": "Selected color for Sign-Out Button"
         },
         "playAudioButtonColor": {
           "type": "string",
-          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
           "description": "Selected color for Play Audio Button"
         },
         "mainActionButtonsColor": {
           "type": "string",
-          "enum": ["blue", "green", "purple", "white", "black", "pink"],
+          "enum": ["blue", "cyan", "teal", "green", "lime", "yellow", "orange", "red", "crimson", "pink", "magenta", "purple", "indigo", "white", "black"],
           "description": "Selected color for Main Action Buttons"
         },
         "createdAt": {

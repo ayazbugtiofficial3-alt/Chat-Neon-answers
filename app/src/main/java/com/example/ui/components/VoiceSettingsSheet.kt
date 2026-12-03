@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
@@ -60,9 +61,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.AppLanguage
 import com.example.model.AiVoiceOption
 import com.example.model.ButtonColorChoice
 import com.example.model.ButtonColorTarget
+import com.example.model.VoiceGenderHint
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonPurple
@@ -79,6 +82,9 @@ fun VoiceSettingsSheet(
     playbackState: SpeechPlaybackState,
     saveNotice: String?,
     mainActionColor: ButtonColorChoice = ButtonColorTarget.MAIN_ACTION_BUTTONS.defaultChoice,
+    activeLanguage: AppLanguage = AppLanguage.AUTO,
+    isHindiLocked: Boolean = activeLanguage == AppLanguage.HINDI,
+    onToggleHindiLock: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onPreviewVoice: (AiVoiceOption) -> Unit,
     onSaveVoice: (voice: AiVoiceOption, autoSpeak: Boolean, consent: Boolean) -> Unit,
@@ -132,7 +138,7 @@ fun VoiceSettingsSheet(
                             color = palette.textPrimary
                         )
                         Text(
-                            text = "Active: ${savedVoice.displayName}",
+                            text = "Locked: ${savedVoice.displayName} (${savedVoice.genderCategoryLabel})",
                             style = MaterialTheme.typography.bodySmall,
                             color = NeonBlue,
                             fontWeight = FontWeight.Medium
@@ -190,7 +196,122 @@ fun VoiceSettingsSheet(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
             ) {
-                // Six Selectable AI Voices
+                item {
+                    // Quick Male vs Female Voice Lock + Strict Hindi Lock Banner
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.surfaceVariant,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Quick Voice Lock (Distinct Male / Female)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = palette.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val isMaleSelected = savedVoice == AiVoiceOption.MALE_VOICE || savedVoice == AiVoiceOption.DEEP_MALE_VOICE
+                                val isFemaleSelected = savedVoice == AiVoiceOption.FEMALE_VOICE || savedVoice == AiVoiceOption.SOFT_FEMALE_VOICE
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedDraftVoice = AiVoiceOption.MALE_VOICE
+                                        onSaveVoice(AiVoiceOption.MALE_VOICE, draftAutoSpeak, draftConsent)
+                                        onPreviewVoice(AiVoiceOption.MALE_VOICE)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = if (isMaleSelected) 1.75.dp else 1.dp,
+                                        color = if (isMaleSelected) NeonBlue else palette.border
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isMaleSelected) NeonBlue.copy(alpha = 0.14f) else palette.surface
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .testTag("quick_male_voice_chip")
+                                ) {
+                                    Text(
+                                        text = if (isMaleSelected) "Male (Locked)" else "Male Voice",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isMaleSelected) NeonBlue else palette.textPrimary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedDraftVoice = AiVoiceOption.FEMALE_VOICE
+                                        onSaveVoice(AiVoiceOption.FEMALE_VOICE, draftAutoSpeak, draftConsent)
+                                        onPreviewVoice(AiVoiceOption.FEMALE_VOICE)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = if (isFemaleSelected) 1.75.dp else 1.dp,
+                                        color = if (isFemaleSelected) NeonPurple else palette.border
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isFemaleSelected) NeonPurple.copy(alpha = 0.14f) else palette.surface
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .testTag("quick_female_voice_chip")
+                                ) {
+                                    Text(
+                                        text = if (isFemaleSelected) "Female (Locked)" else "Female Voice",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isFemaleSelected) NeonPurple else palette.textPrimary
+                                    )
+                                }
+                            }
+
+                            if (onToggleHindiLock != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(color = palette.border)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Strict Hindi Voice Lock",
+                                        tint = if (isHindiLocked) SuccessGreen else NeonBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Strict Hindi Voice Lock (hi-IN)",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            text = "Keep voice & replies locked in Hindi without switching to English",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isHindiLocked,
+                                        onCheckedChange = onToggleHindiLock,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = SuccessGreen
+                                        ),
+                                        modifier = Modifier.testTag("hindi_voice_lock_switch")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Seven Selectable AI Voices
                 items(AiVoiceOption.entries, key = { it.id }) { voice ->
                     val isDraftSelected = selectedDraftVoice == voice
                     val isSavedActive = savedVoice == voice
@@ -400,27 +521,45 @@ private fun VoiceOptionCard(
                             ),
                             color = palette.textPrimary
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val badgeColor = when (voice.preferredGenderHint) {
+                            VoiceGenderHint.MALE -> NeonBlue
+                            VoiceGenderHint.FEMALE -> NeonPurple
+                            VoiceGenderHint.CHILD -> NeonCyan
+                            VoiceGenderHint.NEUTRAL -> palette.textSecondary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = badgeColor.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = voice.genderCategoryLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         if (isSavedActive) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = NeonBlue.copy(alpha = 0.12f)
+                                color = SuccessGreen.copy(alpha = 0.14f)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Selected Active Voice",
-                                        tint = NeonBlue,
-                                        modifier = Modifier.size(12.dp)
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Locked Active Voice",
+                                        tint = SuccessGreen,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = "Active",
+                                        text = "Locked",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = NeonBlue
+                                        color = SuccessGreen
                                     )
                                 }
                             }

@@ -11,7 +11,17 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -23,6 +33,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -56,17 +67,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.graphics.Matrix as AndroidMatrix
+import android.graphics.SweepGradient
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -78,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.ai.AppLanguage
+import com.example.model.AppThemeMode
 import com.example.model.AttachmentType
 import com.example.model.ButtonColorChoice
 import com.example.model.ButtonColorTarget
@@ -96,6 +118,7 @@ fun ChatInputBar(
     pendingAttachment: PendingAttachment?,
     voiceCaptureState: VoiceCaptureState,
     selectedSpeechLanguage: AppLanguage,
+    appThemeMode: com.example.model.AppThemeMode = com.example.model.AppThemeMode.LIGHT,
     sendButtonColor: ButtonColorChoice = ButtonColorTarget.SEND_BUTTON.defaultChoice,
     mainActionColor: ButtonColorChoice = ButtonColorTarget.MAIN_ACTION_BUTTONS.defaultChoice,
     onSelectSpeechLanguage: (AppLanguage) -> Unit,
@@ -116,12 +139,14 @@ fun ChatInputBar(
     var textInput by remember { mutableStateOf("") }
     var textBeforeVoiceSession by remember { mutableStateOf("") }
     var fromVoiceInput by remember { mutableStateOf(false) }
+    var lineCount by remember { mutableIntStateOf(1) }
 
     LaunchedEffect(resetTrigger) {
         if (resetTrigger > 0) {
             textInput = ""
             textBeforeVoiceSession = ""
             fromVoiceInput = false
+            lineCount = 1
         }
     }
 
@@ -530,23 +555,108 @@ fun ChatInputBar(
         }
 
         // Single Floating Rounded Pill Input Bar
-        Surface(
-            shape = RoundedCornerShape(34.dp),
-            color = palette.surfaceElevated,
-            shadowElevation = 10.dp,
-            border = androidx.compose.foundation.BorderStroke(
+        val isDarkBlackTheme = (appThemeMode == AppThemeMode.BLACK)
+        val angleState = if (isDarkBlackTheme) {
+            val infiniteTransition = rememberInfiniteTransition(label = "borderGlow")
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(3500, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "glowAngle"
+            )
+        } else {
+            null
+        }
+        val rainbowColorsInt = remember {
+            intArrayOf(
+                Color(0xFFEF4444).toArgb(),
+                Color(0xFFF97316).toArgb(),
+                Color(0xFFEAB308).toArgb(),
+                Color(0xFF22C55E).toArgb(),
+                Color(0xFF06B6D4).toArgb(),
+                Color(0xFF3B82F6).toArgb(),
+                Color(0xFFA855F7).toArgb(),
+                Color(0xFFEF4444).toArgb()
+            )
+        }
+        val borderStroke = if (isDarkBlackTheme) {
+            null
+        } else {
+            androidx.compose.foundation.BorderStroke(
                 width = 1.dp,
                 color = if (composerMode == ComposerMode.IMAGE_GEN) NeonPink.copy(alpha = 0.45f) else palette.border
-            ),
-            modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        val effectiveLines = if (textInput.isEmpty()) 1 else lineCount
+        val cornerRadiusDp by animateDpAsState(
+            targetValue = if (effectiveLines > 1) 24.dp else 28.dp,
+            animationSpec = tween(durationMillis = 180),
+            label = "inputBarCornerRadius"
+        )
+
+        Surface(
+            shape = RoundedCornerShape(cornerRadiusDp),
+            color = palette.surfaceElevated,
+            shadowElevation = 10.dp,
+            border = borderStroke,
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+                .then(
+                    if (isDarkBlackTheme) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val currentAngle = angleState?.value ?: 0f
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val shader = SweepGradient(cx, cy, rainbowColorsInt, null).apply {
+                                setLocalMatrix(AndroidMatrix().apply { setRotate(currentAngle, cx, cy) })
+                            }
+                            val rotatingBrush = ShaderBrush(shader)
+                            val cornerPx = cornerRadiusDp.toPx()
+                            val glowStrokePx = 3.5.dp.toPx()
+                            val glowInset = glowStrokePx / 2f
+                            drawRoundRect(
+                                brush = rotatingBrush,
+                                topLeft = Offset(glowInset, glowInset),
+                                size = Size(size.width - glowStrokePx, size.height - glowStrokePx),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                alpha = 0.28f,
+                                style = Stroke(width = glowStrokePx)
+                            )
+                            val crispStrokePx = 1.5.dp.toPx()
+                            val crispInset = crispStrokePx / 2f
+                            drawRoundRect(
+                                brush = rotatingBrush,
+                                topLeft = Offset(crispInset, crispInset),
+                                size = Size(size.width - crispStrokePx, size.height - crispStrokePx),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                alpha = 0.95f,
+                                style = Stroke(width = crispStrokePx)
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 val isImageMode = composerMode == ComposerMode.IMAGE_GEN
                 Box(
                     modifier = Modifier
+                        .padding(bottom = 1.dp)
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(
@@ -570,11 +680,12 @@ fun ChatInputBar(
                     )
                 }
 
-                // Editable Text Input ("Ask anything...")
+                // Editable Text Input ("Ask anything...") — expands smoothly upward as lines wrap
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .defaultMinSize(minHeight = 42.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (textInput.isEmpty()) {
@@ -590,14 +701,27 @@ fun ChatInputBar(
                         value = textInput,
                         onValueChange = {
                             textInput = it
+                            if (it.isEmpty()) {
+                                lineCount = 1
+                            }
                             if (it.isBlank()) fromVoiceInput = false
+                        },
+                        onTextLayout = { layoutResult ->
+                            lineCount = if (textInput.isEmpty()) {
+                                1
+                            } else {
+                                layoutResult.lineCount.coerceAtLeast(1)
+                            }
                         },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = palette.textPrimary,
-                            fontSize = 15.sp
+                            fontSize = 15.sp,
+                            lineHeight = 21.sp
                         ),
                         cursorBrush = SolidColor(NeonPurple),
-                        maxLines = 4,
+                        singleLine = false,
+                        minLines = 1,
+                        maxLines = 10,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -608,6 +732,7 @@ fun ChatInputBar(
                 // Microphone Button inside Input Bar (Start / Stop toggle + rationale permission request)
                 Box(
                     modifier = Modifier
+                        .padding(bottom = 1.dp)
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(
@@ -695,6 +820,7 @@ fun ChatInputBar(
                                 textInput = ""
                                 textBeforeVoiceSession = ""
                                 fromVoiceInput = false
+                                lineCount = 1
                                 onSendMessage(toSend, voiceTriggered)
                             }
                             .testTag("action_send_message"),

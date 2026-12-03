@@ -50,13 +50,18 @@ service cloud.firestore {
     }
 
     function isValidButtonColor(colorValue) {
-      return colorValue in ['blue', 'green', 'purple', 'white', 'black', 'pink'];
+      return colorValue in [
+        'blue', 'cyan', 'teal', 'green', 'lime',
+        'yellow', 'orange', 'red', 'crimson', 'pink',
+        'magenta', 'purple', 'indigo', 'white', 'black'
+      ];
     }
 
     function isValidThemePreference(data) {
       return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
              isValidButtonColor(data.sendButtonColor) &&
              isValidButtonColor(data.plusButtonColor) &&
+             (!('chatBubbleColor' in data) || isValidButtonColor(data.chatBubbleColor)) &&
              isValidButtonColor(data.googleSignInButtonColor) &&
              isValidButtonColor(data.signOutButtonColor) &&
              isValidButtonColor(data.playAudioButtonColor) &&
@@ -149,6 +154,7 @@ service cloud.firestore {
                            'userId',
                            'sendButtonColor',
                            'plusButtonColor',
+                           'chatBubbleColor',
                            'googleSignInButtonColor',
                            'signOutButtonColor',
                            'playAudioButtonColor',
@@ -166,6 +172,7 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'sendButtonColor',
                            'plusButtonColor',
+                           'chatBubbleColor',
                            'googleSignInButtonColor',
                            'signOutButtonColor',
                            'playAudioButtonColor',

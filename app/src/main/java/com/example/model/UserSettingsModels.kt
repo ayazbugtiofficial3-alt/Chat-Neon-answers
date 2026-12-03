@@ -76,6 +76,7 @@ data class AppGeneralSettings(
     val dictationHistoryEnabled: Boolean = true,
     
     // Codex settings properties & aliases
+    val codexVersionMode: String = "Codex v2 (Fast Reasoning)",
     val codexThreadsOptionId: String = "Show All",
     val codexThreadsSidebar: String = "Show All",
     val codexFollowUpBehaviorId: String = "Steer",
@@ -97,6 +98,8 @@ data class AppGeneralSettings(
     val higherIntelligenceEnabled: Boolean = true,
     val higherIntelligenceMode: String = "Gemini 3.5 Flash-Lite (Reasoning Active)",
     val librarySearchEnabled: Boolean = false,
+    val keepSignedInAcrossRestarts: Boolean = true,
+    val loginVerificationAlerts: Boolean = true,
     
     val customDictionary: List<CustomDictionaryTerm> = emptyList(),
     val dictationHistory: List<DictationHistoryItem> = emptyList(),

@@ -5,11 +5,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,11 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,10 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -46,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ComposerMode
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonPink
-import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.NeonTheme
 
 @Composable
@@ -70,148 +57,136 @@ fun StreamingMessageItem(
         label = "cursorAlpha"
     )
 
-    Row(
+    val palette = NeonTheme.palette
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.Start,
-        verticalAlignment = Alignment.Top
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        // AI avatar
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(NeonBlue, NeonPurple))),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.AutoAwesome,
-                contentDescription = "Neon AI",
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        val palette = NeonTheme.palette
-        Column(modifier = Modifier.widthIn(max = 320.dp)) {
+        if (isGeneratingVideo) {
             Surface(
-                shape = RoundedCornerShape(topStart = 4.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = palette.aiBubbleBg,
-                shadowElevation = 1.dp,
-                border = androidx.compose.foundation.BorderStroke(1.dp, palette.aiBubbleBorder)
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.aiBubbleBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    if (isGeneratingVideo) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                color = NeonBlue,
-                                strokeWidth = 3.dp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Creating video storyboard & visual keyframe...",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = palette.textPrimary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = retryStatus ?: "Preparing scenes and keyframe preview with Gemini...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.textSecondary
-                            )
-                        }
-                    } else if (isGeneratingImage || composerMode == ComposerMode.IMAGE_GEN) {
-                        // Image generation loading state
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                color = NeonPink,
-                                strokeWidth = 3.dp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Creating image with Gemini...",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = palette.textPrimary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = retryStatus ?: "Synthesizing with Nano Banana (automatic retry & backup enabled)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.textSecondary
-                            )
-                        }
-                    } else {
-                        // Text / multimodal streaming state
-                        if (streamingChunk.isEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = NeonPink
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = retryStatus ?: "Neon AI is thinking...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.textSecondary
-                                )
-                            }
-                        } else {
-                            Row {
-                                Text(
-                                    text = streamingChunk,
-                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "▌",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = NeonPink,
-                                    modifier = Modifier.alpha(alpha)
-                                )
-                            }
-                        }
-                    }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 24.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(34.dp),
+                        color = NeonBlue,
+                        strokeWidth = 3.dp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Creating video storyboard & visual keyframe...",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = retryStatus ?: "Preparing scenes and keyframe preview with Gemini...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
                 }
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Stop button
-            OutlinedButton(
-                onClick = onStop,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonPink),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .height(32.dp)
-                    .testTag("action_stop_generation")
+        } else if (isGeneratingImage || composerMode == ComposerMode.IMAGE_GEN) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = palette.aiBubbleBg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.aiBubbleBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Default.Stop,
-                    contentDescription = "Stop",
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 28.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(34.dp),
+                        color = NeonPink,
+                        strokeWidth = 3.dp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Creating image with Gemini...",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = retryStatus ?: "Synthesizing with Nano Banana (automatic retry & backup enabled)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                }
+            }
+        } else {
+            // Open full-width text streaming state (matching Gemini layout)
+            if (streamingChunk.isEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = NeonPink
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = retryStatus ?: "Neon AI is thinking...",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                        color = palette.textSecondary
+                    )
+                }
+            } else {
                 Text(
-                    text = "Stop",
-                    style = MaterialTheme.typography.labelSmall
+                    text = androidx.compose.ui.text.buildAnnotatedString {
+                        append(streamingChunk)
+                        pushStyle(androidx.compose.ui.text.SpanStyle(color = NeonPink.copy(alpha = alpha)))
+                        append(" ▌")
+                        pop()
+                    },
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.5.sp,
+                        lineHeight = 24.sp
+                    ),
+                    color = palette.textPrimary,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Stop button
+        OutlinedButton(
+            onClick = onStop,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonPink),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .height(32.dp)
+                .testTag("action_stop_generation")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Stop,
+                contentDescription = "Stop",
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Stop",
+                style = MaterialTheme.typography.labelSmall
+            )
         }
     }
 }

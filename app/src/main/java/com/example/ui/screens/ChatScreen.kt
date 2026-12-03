@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.AttachmentType
+import com.example.model.ButtonColorChoice
 import com.example.model.ButtonColorTarget
 import com.example.model.ChatMessage
 import com.example.model.GeneratedMusicTrack
@@ -344,8 +345,10 @@ fun ChatScreen(
                             showVipDialog = true
                         },
                         onAccountClick = {
-                            viewModel.clearThemeSaveNotice()
-                            showProfileSettings = true
+                            viewModel.openSettingsHub(null)
+                        },
+                        onSignOutAndSignIn = {
+                            viewModel.switchGoogleAccount(context)
                         }
                     )
                 },
@@ -361,6 +364,7 @@ fun ChatScreen(
                             pendingAttachment = uiState.pendingAttachment,
                             voiceCaptureState = uiState.voiceCaptureState,
                             selectedSpeechLanguage = uiState.selectedSpeechLanguage,
+                            appThemeMode = uiState.appThemeMode,
                             sendButtonColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.SEND_BUTTON),
                             mainActionColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.MAIN_ACTION_BUTTONS),
                             onSelectSpeechLanguage = { lang ->
@@ -430,6 +434,7 @@ fun ChatScreen(
                             NeonHeroEmptyState(
                                 isGuest = uiState.isGuest,
                                 isAuthBusy = uiState.isAuthBusy,
+                                signInButtonColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.GOOGLE_SIGN_IN_BUTTON),
                                 onSignInWithGoogle = { viewModel.signInWithGoogle(context) }
                             )
                         } else {
@@ -445,6 +450,8 @@ fun ChatScreen(
                                         message = msg,
                                         speechPlaybackState = uiState.speechPlaybackState,
                                         playAudioButtonColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.PLAY_AUDIO_BUTTON),
+                                        userBubbleColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.CHAT_BUBBLES),
+                                        longPressDelayMs = 1000L,
                                         onSpeakToggle = { id, text ->
                                             viewModel.speakMessage(id, text)
                                         },
@@ -882,7 +889,67 @@ fun ChatScreen(
         )
     }
 
-    // Full-Screen Edit Profile screen with gallery photo picker & Firebase Storage upload
+    // Main Settings Hub (Account, Switch Account, General & Language, Voice, Security, Codex, Storage, Appearance, Connections, API Keys)
+    if (uiState.isSettingsHubOpen) {
+        val isHindiLocked = uiState.selectedSpeechLanguage == com.example.ai.AppLanguage.HINDI ||
+            uiState.lockedReplyLanguage == com.example.ai.AppLanguage.HINDI
+        MainSettingsHubScreen(
+            userSettings = uiState.userSettings,
+            appThemeMode = uiState.appThemeMode,
+            selectedVoice = uiState.selectedVoice,
+            autoSpeakResponses = uiState.autoSpeakResponses,
+            selectedLanguage = uiState.selectedSpeechLanguage,
+            themeColorPreference = uiState.themeColorPreference,
+            themeSaveNotice = uiState.themeSaveNotice,
+            hasGeminiApiKey = uiState.hasGeminiApiKey,
+            maskedGeminiApiKey = uiState.maskedGeminiApiKey,
+            hasMusicApiKey = uiState.hasMusicApiKey,
+            maskedMusicApiKey = uiState.maskedMusicApiKey,
+            apiKeyStatusMessage = uiState.apiKeyStatusMessage,
+            apiKeyErrorMessage = uiState.apiKeyErrorMessage,
+            initialSection = uiState.settingsHubInitialSection,
+            currentUser = uiState.currentUser,
+            userProfile = uiState.userProfile,
+            isGuest = uiState.isGuest,
+            isAuthBusy = uiState.isAuthBusy,
+            storageBreakdown = uiState.storageBreakdown,
+            isClearingStorage = uiState.isClearingStorage,
+            storageActionNotice = uiState.storageActionNotice,
+            isHindiLocked = isHindiLocked,
+            playbackState = uiState.speechPlaybackState,
+            onBack = {
+                viewModel.clearThemeSaveNotice()
+                viewModel.clearStorageActionNotice()
+                viewModel.setSettingsHubOpen(false)
+            },
+            onUpdateUserSettings = { viewModel.updateUserSettings(it) },
+            onSelectAppTheme = { viewModel.setAppThemeMode(it) },
+            onSelectVoice = { viewModel.saveVoicePreference(it) },
+            onSelectLanguage = { viewModel.setSpeechLanguage(it) },
+            onToggleHindiLock = { viewModel.setHindiVoiceLock(it) },
+            onPreviewVoice = { viewModel.previewVoice(it) },
+            onSelectButtonColor = { target, choice -> viewModel.updateButtonColor(target, choice) },
+            onApplyColorToAll = { choice -> viewModel.applyColorToAllButtons(choice) },
+            onResetColors = { viewModel.resetButtonColorsToDefault() },
+            onDismissThemeNotice = { viewModel.clearThemeSaveNotice() },
+            onSaveGeminiApiKey = { viewModel.saveGeminiApiKey(it) },
+            onClearGeminiApiKey = { viewModel.clearGeminiApiKey() },
+            onSaveMusicApiKey = { viewModel.saveMusicApiKey(it) },
+            onClearMusicApiKey = { viewModel.clearMusicApiKey() },
+            onOpenEditProfile = {
+                viewModel.clearProfileMessages()
+                showEditProfile = true
+            },
+            onSwitchAccount = { viewModel.switchGoogleAccount(context) },
+            onSignInWithGoogle = { viewModel.signInWithGoogle(context) },
+            onSignOut = { viewModel.signOut() },
+            onClearAppCache = { viewModel.clearAppCache() },
+            onClearAppStorage = { viewModel.clearAppStorage() },
+            onDismissStorageNotice = { viewModel.clearStorageActionNotice() }
+        )
+    }
+
+    // Full-Screen Edit Profile screen rendered above Settings Hub & Profile Settings
     if (showEditProfile) {
         EditProfileScreen(
             currentUser = uiState.currentUser,
@@ -906,8 +973,11 @@ fun ChatScreen(
         )
     }
 
-    // AI Voice Settings Sheet (6 voices + permanent Firestore preferences, rendered above Settings)
+    // AI Voice Settings Sheet (7 distinct voices + persistent Hindi/voice lock, rendered above Settings)
     if (uiState.isVoiceSettingsOpen) {
+        val activeLang = uiState.lockedReplyLanguage ?: uiState.selectedSpeechLanguage
+        val isHindiLocked = uiState.selectedSpeechLanguage == com.example.ai.AppLanguage.HINDI ||
+            uiState.lockedReplyLanguage == com.example.ai.AppLanguage.HINDI
         VoiceSettingsSheet(
             savedVoice = uiState.selectedVoice,
             autoSpeakResponses = uiState.autoSpeakResponses,
@@ -915,6 +985,9 @@ fun ChatScreen(
             playbackState = uiState.speechPlaybackState,
             saveNotice = uiState.voiceSaveNotice,
             mainActionColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.MAIN_ACTION_BUTTONS),
+            activeLanguage = activeLang,
+            isHindiLocked = isHindiLocked,
+            onToggleHindiLock = { enabled -> viewModel.setHindiVoiceLock(enabled) },
             onDismiss = { viewModel.closeVoiceSettings() },
             onPreviewVoice = { voice -> viewModel.previewVoice(voice) },
             onSaveVoice = { voice, autoSpeak, consent ->
@@ -944,42 +1017,13 @@ fun ChatScreen(
             onSaveTrack = { track -> viewModel.saveMusicTrack(track) }
         )
     }
-
-    // Main Settings Hub (Voice, General, Codex, Connections, Appearance, Chat Settings)
-    if (uiState.isSettingsHubOpen) {
-        MainSettingsHubScreen(
-            userSettings = uiState.userSettings,
-            appThemeMode = uiState.appThemeMode,
-            selectedVoice = uiState.selectedVoice,
-            autoSpeakResponses = uiState.autoSpeakResponses,
-            selectedLanguage = uiState.selectedSpeechLanguage,
-            themeColorPreference = uiState.themeColorPreference,
-            hasGeminiApiKey = uiState.hasGeminiApiKey,
-            maskedGeminiApiKey = uiState.maskedGeminiApiKey,
-            hasMusicApiKey = uiState.hasMusicApiKey,
-            maskedMusicApiKey = uiState.maskedMusicApiKey,
-            apiKeyStatusMessage = uiState.apiKeyStatusMessage,
-            apiKeyErrorMessage = uiState.apiKeyErrorMessage,
-            initialSection = uiState.settingsHubInitialSection,
-            onBack = { viewModel.setSettingsHubOpen(false) },
-            onUpdateUserSettings = { viewModel.updateUserSettings(it) },
-            onSelectAppTheme = { viewModel.setAppThemeMode(it) },
-            onSelectVoice = { viewModel.saveVoicePreference(it) },
-            onSelectLanguage = { viewModel.setSpeechLanguage(it) },
-            onSelectButtonColor = { target, choice -> viewModel.updateButtonColor(target, choice) },
-            onResetColors = { viewModel.resetButtonColorsToDefault() },
-            onSaveGeminiApiKey = { viewModel.saveGeminiApiKey(it) },
-            onClearGeminiApiKey = { viewModel.clearGeminiApiKey() },
-            onSaveMusicApiKey = { viewModel.saveMusicApiKey(it) },
-            onClearMusicApiKey = { viewModel.clearMusicApiKey() }
-        )
-    }
 }
 
 @Composable
 private fun NeonHeroEmptyState(
     isGuest: Boolean,
     isAuthBusy: Boolean,
+    signInButtonColor: ButtonColorChoice = ButtonColorTarget.GOOGLE_SIGN_IN_BUTTON.defaultChoice,
     onSignInWithGoogle: () -> Unit
 ) {
     val palette = NeonTheme.palette
@@ -1089,16 +1133,23 @@ private fun NeonHeroEmptyState(
                 enabled = !isAuthBusy,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.surfaceElevated,
-                    contentColor = palette.textPrimary
+                    containerColor = signInButtonColor.containerColor,
+                    contentColor = signInButtonColor.contentColor
                 ),
-                border = BorderStroke(1.dp, NeonBlue.copy(alpha = 0.4f)),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (signInButtonColor == ButtonColorChoice.WHITE) {
+                        signInButtonColor.borderColor
+                    } else {
+                        signInButtonColor.borderColor.copy(alpha = 0.65f)
+                    }
+                ),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                 modifier = Modifier.testTag("hero_signin_button")
             ) {
                 if (isAuthBusy) {
                     CircularProgressIndicator(
-                        color = NeonBlue,
+                        color = signInButtonColor.contentColor,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1111,7 +1162,7 @@ private fun NeonHeroEmptyState(
                     Icon(
                         imageVector = Icons.Default.Login,
                         contentDescription = "Sign in with Google",
-                        tint = NeonBlue,
+                        tint = signInButtonColor.contentColor,
                         modifier = Modifier.size(17.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))

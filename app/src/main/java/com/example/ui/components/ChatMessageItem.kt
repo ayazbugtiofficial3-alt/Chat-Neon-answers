@@ -22,11 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
@@ -73,7 +71,6 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.model.ButtonColorChoice
 import com.example.model.ButtonColorTarget
 import com.example.model.ChatMessage
-import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.NeonPurple
@@ -88,7 +85,7 @@ import kotlinx.coroutines.launch
  */
 private fun Modifier.longPressHoldDetector(
     key: Any,
-    holdDurationMs: Long = 2200L,
+    holdDurationMs: Long = 1000L,
     onHoldStateChanged: (Boolean) -> Unit = {},
     onHoldCompleted: () -> Unit
 ): Modifier = composed {
@@ -135,6 +132,7 @@ fun ChatMessageItem(
     message: ChatMessage,
     speechPlaybackState: SpeechPlaybackState = SpeechPlaybackState.Idle,
     playAudioButtonColor: ButtonColorChoice = ButtonColorTarget.PLAY_AUDIO_BUTTON.defaultChoice,
+    userBubbleColor: ButtonColorChoice? = null,
     onSpeakToggle: (messageId: String, text: String) -> Unit = { _, _ -> },
     onStopSpeech: () -> Unit = {},
     onRegenerate: () -> Unit,
@@ -143,7 +141,7 @@ fun ChatMessageItem(
     onSaveImage: (String) -> Unit,
     onSaveMusic: (fileUri: String, title: String) -> Unit = { _, _ -> },
     onLongPressMessage: (ChatMessage) -> Unit = {},
-    longPressDelayMs: Long = 2200L,
+    longPressDelayMs: Long = 1000L,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -254,182 +252,179 @@ fun ChatMessageItem(
                 }
 
                 if (message.text.isNotBlank()) {
+                    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 4.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+                    val bubbleTextColor = userBubbleColor?.contentColor ?: palette.userBubbleText
                     Surface(
-                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 4.dp, bottomEnd = 20.dp, bottomStart = 20.dp),
-                        color = palette.userBubbleBg,
+                        shape = bubbleShape,
+                        color = if (userBubbleColor != null) Color.Transparent else palette.userBubbleBg,
+                        border = if (userBubbleColor == ButtonColorChoice.WHITE) {
+                            androidx.compose.foundation.BorderStroke(1.dp, userBubbleColor.borderColor)
+                        } else {
+                            null
+                        },
                         shadowElevation = 2.dp
                     ) {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                lineHeight = 22.sp
-                            ),
-                            color = palette.userBubbleText,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
-                    }
-                }
-            }
-        }
-    } else {
-        // AI message bubble (Aligned Left)
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.Start,
-            verticalAlignment = Alignment.Top
-        ) {
-            // Sparkle AI avatar (no Gemini-style N logo)
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(NeonBlue, NeonPurple))),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "AI Assistant Avatar",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(
-                modifier = Modifier.widthIn(max = 320.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp),
-                    color = palette.aiBubbleBg,
-                    shadowElevation = 1.dp,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.aiBubbleBorder),
-                    modifier = Modifier
-                        .scale(holdScale)
-                        .longPressHoldDetector(
-                            key = message.id,
-                            holdDurationMs = longPressDelayMs,
-                            onHoldStateChanged = { isHolding = it },
-                            onHoldCompleted = { onLongPressMessage(message) }
-                        )
-                        .testTag("ai_message_bubble_${message.id}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp)
-                    ) {
-                        // Grounding Source chip if active
-                        if (!message.groundingSources.isNullOrBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .padding(bottom = 8.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(NeonCyan.copy(alpha = 0.12f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Language,
-                                    contentDescription = "Grounding Source",
-                                    tint = NeonCyan,
-                                    modifier = Modifier.size(12.dp)
+                        Box(
+                            modifier = if (userBubbleColor != null) {
+                                Modifier.background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            userBubbleColor.containerColor,
+                                            userBubbleColor.gradientSecondaryColor
+                                        )
+                                    )
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Google Search Grounded",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NeonCyan,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            } else {
+                                Modifier
                             }
-                        }
-
-                        // Generated AI Music track player
-                        if (message.messageType == ChatMessage.TYPE_MUSIC_GEN && !message.imageUrl.isNullOrBlank()) {
-                            MusicTrackPlayerCard(
-                                fileUri = message.imageUrl,
-                                title = message.text.removePrefix("Original AI Music: ").trim('"'),
-                                onDownload = { onSaveMusic(message.imageUrl, message.text) }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                        } else if (!message.imageUrl.isNullOrBlank()) {
-                            // Generated or Edited AI Image
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                                    .clickable { onPreviewImage(message.imageUrl) }
-                            ) {
-                                SubcomposeAsyncImage(
-                                    model = message.imageUrl,
-                                    contentDescription = "Generated Image",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 240.dp),
-                                    contentScale = ContentScale.Fit,
-                                    loading = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(180.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(modifier = Modifier.size(28.dp), color = NeonPink)
-                                        }
-                                    }
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // Action button to save image
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.surfaceVariant)
-                                    .clickable { onSaveImage(message.imageUrl) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Download,
-                                    contentDescription = "Save Image",
-                                    tint = palette.textPrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Save Image",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textPrimary
-                                )
-                            }
-
-                            if (message.text.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-                        }
-
-                        // Message Text
-                        if (message.text.isNotBlank()) {
+                        ) {
                             Text(
                                 text = message.text,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     lineHeight = 22.sp
                                 ),
-                                color = palette.textPrimary
+                                color = bubbleTextColor,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                             )
                         }
                     }
                 }
+            }
+        }
+    } else {
+        // AI response: clean full-width open layout without left badge or narrow box
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .scale(holdScale)
+                    .longPressHoldDetector(
+                        key = message.id,
+                        holdDurationMs = longPressDelayMs,
+                        onHoldStateChanged = { isHolding = it },
+                        onHoldCompleted = { onLongPressMessage(message) }
+                    )
+                    .testTag("ai_message_bubble_${message.id}")
+            ) {
+                // Grounding Source chip if active
+                if (!message.groundingSources.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(NeonCyan.copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = "Grounding Source",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Google Search Grounded",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonCyan,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
 
-                // AI Action Row: Copy, Like, Dislike, Regenerate
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
+                // Generated AI Music track player
+                if (message.messageType == ChatMessage.TYPE_MUSIC_GEN && !message.imageUrl.isNullOrBlank()) {
+                    MusicTrackPlayerCard(
+                        fileUri = message.imageUrl,
+                        title = message.text.removePrefix("Original AI Music: ").trim('"'),
+                        onDownload = { onSaveMusic(message.imageUrl, message.text) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                } else if (!message.imageUrl.isNullOrBlank()) {
+                    // Generated or Edited AI Image — large prominent full-width presentation
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                            .clickable { onPreviewImage(message.imageUrl) }
+                    ) {
+                        SubcomposeAsyncImage(
+                            model = message.imageUrl,
+                            contentDescription = "Generated Image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 260.dp, max = 460.dp),
+                            contentScale = ContentScale.FillWidth,
+                            loading = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(320.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(32.dp), color = NeonPink)
+                                }
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Action button to save image
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceVariant)
+                            .clickable { onSaveImage(message.imageUrl) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Save Image",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Save Image",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary
+                        )
+                    }
+
+                    if (message.text.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+
+                // Full-width Message Text
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            lineHeight = 24.sp
+                        ),
+                        color = palette.textPrimary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // AI Action Row: Copy, Like, Dislike, Regenerate
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
                     IconButton(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -572,7 +567,6 @@ fun ChatMessageItem(
                         }
                     }
                 }
-            }
         }
     }
 }

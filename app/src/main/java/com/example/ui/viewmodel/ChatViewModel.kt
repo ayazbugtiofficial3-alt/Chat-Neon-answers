@@ -16,6 +16,8 @@ import com.example.auth.AuthState
 import com.example.auth.GoogleSignInCancelledException
 import com.example.config.CreatorIdentityConfig
 import com.example.data.ApiKeyPreferencesStore
+import com.example.data.AppStorageBreakdown
+import com.example.data.AppStorageHelper
 import com.example.data.ChatRepository
 import com.example.data.ColorPreferencesStore
 import com.example.data.ProfileLocalStore
@@ -96,6 +98,7 @@ data class ChatUiState(
     val voiceIdentityConsent: Boolean = false,
     val isVoiceSettingsOpen: Boolean = false,
     val selectedSpeechLanguage: AppLanguage = AppLanguage.AUTO,
+    val lockedReplyLanguage: AppLanguage? = null,
     val voiceCaptureState: VoiceCaptureState = VoiceCaptureState.Idle,
     val speechPlaybackState: SpeechPlaybackState = SpeechPlaybackState.Idle,
     val voiceSaveNotice: String? = null,
@@ -108,6 +111,10 @@ data class ChatUiState(
     val userSettings: UserSettingsState = UserSettingsState(),
     val isSettingsHubOpen: Boolean = false,
     val settingsHubInitialSection: SettingsSection? = null,
+    // Storage Usage & Cleanup State
+    val storageBreakdown: AppStorageBreakdown = AppStorageBreakdown(),
+    val isClearingStorage: Boolean = false,
+    val storageActionNotice: String? = null,
     // Saved API Key state (Gemini + Music)
     val hasGeminiApiKey: Boolean = false,
     val maskedGeminiApiKey: String = "",
@@ -134,6 +141,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val initialApiKeys = apiKeyStore.loadSync()
     private val initialGuestProfile = profileLocalStore.loadProfile(null)
+    private val initialVoicePref = voicePreferencesStore.getPreferenceSync(authManager.currentUserId)
+    private val initialSpeechLanguage = colorPreferencesStore.getPreferredLanguageSync(authManager.currentUserId)
+    private val initialUserSettings = userSettingsStore.getSettingsSync(authManager.currentUserId)
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
@@ -143,7 +153,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             maskedGeminiApiKey = ApiKeyPreferencesStore.maskKey(initialApiKeys.geminiApiKey),
             hasMusicApiKey = initialApiKeys.hasValidMusicKey,
             maskedMusicApiKey = ApiKeyPreferencesStore.maskKey(initialApiKeys.effectiveMusicKey),
-            appThemeMode = colorPreferencesStore.getAppThemeModeSync()
+            selectedVoice = initialVoicePref.selectedVoice,
+            autoSpeakResponses = initialVoicePref.autoSpeakResponses,
+            voiceIdentityConsent = initialVoicePref.voiceIdentityConsent,
+            selectedSpeechLanguage = initialSpeechLanguage,
+            lockedReplyLanguage = initialSpeechLanguage.takeIf { it != AppLanguage.AUTO },
+            userSettings = initialUserSettings,
+            searchGroundingEnabled = initialUserSettings.webSearchEnabled,
+            appThemeMode = colorPreferencesStore.getAppThemeModeSync(),
+            themeColorPreference = colorPreferencesStore.getThemePreferenceSync(authManager.currentUserId)
         )
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -270,48 +288,90 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
             repository.ensureUserProfileInitialized(user).onSuccess { loaded ->
                 if (_uiState.value.currentUser?.uid == user.uid) {
+                    val pendingProfileSync = profileLocalStore.hasPendingCloudSync(user.uid)
+                    val localUpdatedMs = profileLocalStore.getUpdatedAtMsSync(user.uid)
+                    val remoteUpdatedMs = loaded.updatedAt?.toDate()?.time ?: 0L
+                    val preferLocalProfile = pendingProfileSync ||
+                        (localProfile != null && (remoteUpdatedMs == 0L || localUpdatedMs > remoteUpdatedMs + 5_000L))
+
                     val hasLocalCustomAvatar = localProfile?.photoUrl?.startsWith("file://") == true &&
-                        (loaded.photoUrl.isNullOrBlank() || loaded.photoUrl == user.photoUrl?.toString())
-                    val mergedPhoto = if (hasLocalCustomAvatar) {
-                        localProfile?.photoUrl
-                    } else {
-                        loaded.photoUrl?.takeIf { it.isNotBlank() }
+                        (loaded.photoUrl.isNullOrBlank() || loaded.photoUrl == user.photoUrl?.toString() || preferLocalProfile)
+                    val mergedPhoto = when {
+                        preferLocalProfile && !localProfile?.photoUrl.isNullOrBlank() -> localProfile?.photoUrl
+                        hasLocalCustomAvatar -> localProfile?.photoUrl
+                        else -> loaded.photoUrl?.takeIf { it.isNotBlank() }
                             ?: localProfile?.photoUrl?.takeIf { it.isNotBlank() }
                             ?: user.photoUrl?.toString()
                     }
-                    val mergedName = loaded.displayName?.takeIf { it.isNotBlank() }
-                        ?: localProfile?.displayName?.takeIf { it.isNotBlank() }
-                        ?: user.displayName
+                    val mergedName = if (preferLocalProfile && !localProfile?.displayName.isNullOrBlank()) {
+                        localProfile?.displayName
+                    } else {
+                        loaded.displayName?.takeIf { it.isNotBlank() }
+                            ?: localProfile?.displayName?.takeIf { it.isNotBlank() }
+                            ?: user.displayName
+                    }
                     val mergedEmail = loaded.email ?: localProfile?.email ?: user.email
                     val merged = loaded.copy(
                         displayName = mergedName,
                         photoUrl = mergedPhoto,
                         email = mergedEmail,
-                        updatedAt = loaded.updatedAt ?: localProfile?.updatedAt
+                        updatedAt = if (preferLocalProfile) localProfile?.updatedAt else (loaded.updatedAt ?: localProfile?.updatedAt)
                     )
-                    profileLocalStore.saveProfile(user.uid, mergedName, mergedPhoto, mergedEmail)
+                    profileLocalStore.saveProfile(user.uid, mergedName, mergedPhoto, mergedEmail, markPendingCloudSync = pendingProfileSync)
                     _uiState.value = _uiState.value.copy(userProfile = merged)
+
+                    if (pendingProfileSync && !mergedName.isNullOrBlank()) {
+                        repository.saveUserProfile(user.uid, mergedName, mergedPhoto, mergedEmail).onSuccess {
+                            profileLocalStore.markCloudSynced(user.uid)
+                        }
+                    }
                 }
             }
         }
     }
 
     private fun restoreThemeAndLanguageForUser(userId: String?) {
+        val syncCached = colorPreferencesStore.getThemePreferenceSync(userId)
+        val syncLang = colorPreferencesStore.getPreferredLanguageSync(userId)
+        _uiState.value = _uiState.value.copy(
+            themeColorPreference = syncCached,
+            selectedSpeechLanguage = syncLang,
+            lockedReplyLanguage = syncLang.takeIf { it != AppLanguage.AUTO }
+        )
         viewModelScope.launch {
             val cachedTheme = colorPreferencesStore.getThemePreference(userId)
+            val localUpdatedAtMs = colorPreferencesStore.getThemeUpdatedAtMsSync(userId)
+            val pendingCloudSync = colorPreferencesStore.hasPendingThemeCloudSync(userId)
             val cachedLang = colorPreferencesStore.getPreferredLanguage(userId)
             _uiState.value = _uiState.value.copy(
                 themeColorPreference = cachedTheme,
-                selectedSpeechLanguage = cachedLang
+                selectedSpeechLanguage = cachedLang,
+                lockedReplyLanguage = cachedLang.takeIf { it != AppLanguage.AUTO } ?: _uiState.value.lockedReplyLanguage
             )
 
             if (!userId.isNullOrBlank()) {
                 repository.loadThemePreference(userId).onSuccess { remoteTheme ->
-                    if (remoteTheme != null) {
-                        _uiState.value = _uiState.value.copy(themeColorPreference = remoteTheme)
-                        colorPreferencesStore.saveThemePreference(userId, remoteTheme)
-                    } else {
-                        repository.saveThemePreference(userId, cachedTheme)
+                    val remoteUpdatedAtMs = remoteTheme?.updatedAt?.toDate()?.time ?: 0L
+                    when {
+                        pendingCloudSync -> {
+                            repository.saveThemePreference(userId, cachedTheme).onSuccess {
+                                colorPreferencesStore.markThemeCloudSynced(userId)
+                            }
+                        }
+                        remoteTheme != null && (localUpdatedAtMs == 0L || remoteUpdatedAtMs > localUpdatedAtMs + 5_000L) -> {
+                            _uiState.value = _uiState.value.copy(themeColorPreference = remoteTheme)
+                            colorPreferencesStore.saveThemePreference(
+                                userId = userId,
+                                preference = remoteTheme,
+                                updatedAtMs = remoteUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            )
+                            colorPreferencesStore.markThemeCloudSynced(userId)
+                        }
+                        localUpdatedAtMs > 0L -> {
+                            repository.saveThemePreference(userId, cachedTheme).onSuccess {
+                                colorPreferencesStore.markThemeCloudSynced(userId)
+                            }
+                        }
                     }
                 }
             }
@@ -319,10 +379,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun restoreUserSettingsForUser(userId: String?) {
+        val syncSettings = userSettingsStore.getSettingsSync(userId)
+        _uiState.value = _uiState.value.copy(
+            userSettings = syncSettings,
+            searchGroundingEnabled = syncSettings.webSearchEnabled
+        )
         viewModelScope.launch {
             val settings = userSettingsStore.getSettings(userId)
-            val syncedVoice = if (voicePreferencesStore.hasLocalPreference(userId)) {
-                _uiState.value.selectedVoice
+            val hasLocalSettings = userSettingsStore.hasLocalSettingsSync(userId)
+            val localUpdatedAtMs = userSettingsStore.getUpdatedAtMsSync(userId)
+            val pendingCloudSync = userSettingsStore.hasPendingCloudSync(userId)
+            val hasLocalVoice = voicePreferencesStore.hasLocalPreference(userId)
+            val syncedVoice = if (hasLocalVoice) {
+                voicePreferencesStore.getPreference(userId).selectedVoice
             } else {
                 settings.selectedVoice
             }
@@ -331,12 +400,61 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 selectedVoice = syncedVoice,
                 searchGroundingEnabled = settings.webSearchEnabled
             )
+
+            if (!userId.isNullOrBlank()) {
+                repository.loadAppSettings(userId).onSuccess { remoteSettings ->
+                    val remoteUpdatedAtMs = remoteSettings?.updatedAt?.toDate()?.time ?: 0L
+                    when {
+                        pendingCloudSync -> {
+                            repository.saveAppSettings(userId, settings).onSuccess {
+                                userSettingsStore.markCloudSynced(userId)
+                            }
+                        }
+                        remoteSettings != null && (!hasLocalSettings || remoteUpdatedAtMs > localUpdatedAtMs + 5_000L) -> {
+                            val mergedVoice = if (hasLocalVoice) syncedVoice else remoteSettings.selectedVoice
+                            val finalRemote = remoteSettings.copy(
+                                userId = userId,
+                                selectedVoiceId = mergedVoice.id
+                            )
+                            userSettingsStore.saveSettings(
+                                userId = userId,
+                                state = finalRemote,
+                                updatedAtMs = remoteUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                markPendingCloudSync = false
+                            )
+                            userSettingsStore.markCloudSynced(userId)
+                            _uiState.value = _uiState.value.copy(
+                                userSettings = finalRemote,
+                                searchGroundingEnabled = finalRemote.webSearchEnabled
+                            )
+                        }
+                        hasLocalSettings -> {
+                            repository.saveAppSettings(userId, settings).onSuccess {
+                                userSettingsStore.markCloudSynced(userId)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     private fun restoreVoicePreferenceForUser(userId: String?) {
+        val syncCached = voicePreferencesStore.getPreferenceSync(userId)
+        if (voicePreferencesStore.hasLocalPreferenceSync(userId)) {
+            _uiState.value = _uiState.value.copy(
+                selectedVoice = syncCached.selectedVoice,
+                autoSpeakResponses = syncCached.autoSpeakResponses,
+                voiceIdentityConsent = syncCached.voiceIdentityConsent,
+                userSettings = _uiState.value.userSettings.copy(selectedVoiceId = syncCached.selectedVoice.id)
+            )
+        }
         viewModelScope.launch {
             val cached = voicePreferencesStore.getPreference(userId)
+            val hasLocalSaved = voicePreferencesStore.hasLocalPreference(userId)
+            val localUpdatedAtMs = voicePreferencesStore.getUpdatedAtMsSync(userId)
+            val pendingCloudSync = voicePreferencesStore.hasPendingCloudSync(userId)
+
             _uiState.value = _uiState.value.copy(
                 selectedVoice = cached.selectedVoice,
                 autoSpeakResponses = cached.autoSpeakResponses,
@@ -346,26 +464,45 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
             if (!userId.isNullOrBlank()) {
                 repository.loadVoicePreference(userId).onSuccess { remotePref ->
-                    if (remotePref != null) {
-                        _uiState.value = _uiState.value.copy(
-                            selectedVoice = remotePref.selectedVoice,
-                            autoSpeakResponses = remotePref.autoSpeakResponses,
-                            voiceIdentityConsent = remotePref.voiceIdentityConsent,
-                            userSettings = _uiState.value.userSettings.copy(selectedVoiceId = remotePref.selectedVoice.id)
-                        )
-                        voicePreferencesStore.savePreference(
-                            userId = userId,
-                            voice = remotePref.selectedVoice,
-                            autoSpeakResponses = remotePref.autoSpeakResponses,
-                            voiceIdentityConsent = remotePref.voiceIdentityConsent
-                        )
-                    } else {
-                        repository.saveVoicePreference(
-                            userId = userId,
-                            voice = cached.selectedVoice,
-                            autoSpeakResponses = cached.autoSpeakResponses,
-                            voiceIdentityConsent = cached.voiceIdentityConsent
-                        )
+                    val remoteUpdatedAtMs = remotePref?.updatedAt?.toDate()?.time ?: 0L
+                    when {
+                        pendingCloudSync -> {
+                            repository.saveVoicePreference(
+                                userId = userId,
+                                voice = cached.selectedVoice,
+                                autoSpeakResponses = cached.autoSpeakResponses,
+                                voiceIdentityConsent = cached.voiceIdentityConsent
+                            ).onSuccess {
+                                voicePreferencesStore.markCloudSynced(userId)
+                            }
+                        }
+                        remotePref != null && (!hasLocalSaved || remoteUpdatedAtMs > localUpdatedAtMs + 5_000L) -> {
+                            _uiState.value = _uiState.value.copy(
+                                selectedVoice = remotePref.selectedVoice,
+                                autoSpeakResponses = remotePref.autoSpeakResponses,
+                                voiceIdentityConsent = remotePref.voiceIdentityConsent,
+                                userSettings = _uiState.value.userSettings.copy(selectedVoiceId = remotePref.selectedVoice.id)
+                            )
+                            voicePreferencesStore.savePreference(
+                                userId = userId,
+                                voice = remotePref.selectedVoice,
+                                autoSpeakResponses = remotePref.autoSpeakResponses,
+                                voiceIdentityConsent = remotePref.voiceIdentityConsent,
+                                updatedAtMs = remoteUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                markPendingCloudSync = false
+                            )
+                            voicePreferencesStore.markCloudSynced(userId)
+                        }
+                        hasLocalSaved -> {
+                            repository.saveVoicePreference(
+                                userId = userId,
+                                voice = cached.selectedVoice,
+                                autoSpeakResponses = cached.autoSpeakResponses,
+                                voiceIdentityConsent = cached.voiceIdentityConsent
+                            ).onSuccess {
+                                voicePreferencesStore.markCloudSynced(userId)
+                            }
+                        }
                     }
                 }
             }
@@ -414,8 +551,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             isSettingsHubOpen = isOpen,
             settingsHubInitialSection = if (isOpen) _uiState.value.settingsHubInitialSection else null,
             apiKeyStatusMessage = if (isOpen) _uiState.value.apiKeyStatusMessage else null,
-            apiKeyErrorMessage = if (isOpen) _uiState.value.apiKeyErrorMessage else null
+            apiKeyErrorMessage = if (isOpen) _uiState.value.apiKeyErrorMessage else null,
+            storageActionNotice = if (isOpen) _uiState.value.storageActionNotice else null
         )
+        if (isOpen) {
+            refreshStorageUsage()
+        }
     }
 
     fun openSettingsHub(section: SettingsSection? = null) {
@@ -423,8 +564,53 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             isSettingsHubOpen = true,
             settingsHubInitialSection = section,
             apiKeyStatusMessage = null,
-            apiKeyErrorMessage = null
+            apiKeyErrorMessage = null,
+            storageActionNotice = null
         )
+        refreshStorageUsage()
+    }
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch {
+            val breakdown = AppStorageHelper.inspectStorage(getApplication())
+            _uiState.value = _uiState.value.copy(storageBreakdown = breakdown)
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isClearingStorage = true, storageActionNotice = null)
+            val freed = AppStorageHelper.clearCache(getApplication())
+            val updated = AppStorageHelper.inspectStorage(getApplication())
+            val freedLabel = AppStorageBreakdown.formatBytes(freed)
+            _uiState.value = _uiState.value.copy(
+                storageBreakdown = updated,
+                isClearingStorage = false,
+                storageActionNotice = if (freed > 0L) {
+                    "Cache cleared ($freedLabel freed). Profile & settings preserved."
+                } else {
+                    "App cache is already clean."
+                }
+            )
+        }
+    }
+
+    fun clearAppStorage() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isClearingStorage = true, storageActionNotice = null)
+            val freed = AppStorageHelper.clearMediaAndCacheStorage(getApplication())
+            val updated = AppStorageHelper.inspectStorage(getApplication())
+            val freedLabel = AppStorageBreakdown.formatBytes(freed)
+            _uiState.value = _uiState.value.copy(
+                storageBreakdown = updated,
+                isClearingStorage = false,
+                storageActionNotice = "Storage cleaned ($freedLabel freed). Profile, Gmail & settings saved."
+            )
+        }
+    }
+
+    fun clearStorageActionNotice() {
+        _uiState.value = _uiState.value.copy(storageActionNotice = null)
     }
 
     fun clearApiKeyMessages() {
@@ -493,14 +679,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateUserSettings(newState: UserSettingsState) {
         val userId = _uiState.value.currentUser?.uid
-        val clean = newState.copy(userId = userId ?: "guest")
+        val clean = newState.copy(
+            userId = userId ?: "guest",
+            backgroundConversationsEnabled = newState.backgroundConversations,
+            codexThreadsOptionId = newState.codexThreadsSidebar,
+            codexFollowUpBehaviorId = newState.followUpBehavior
+        )
         val voiceChanged = clean.selectedVoice != _uiState.value.selectedVoice
+        val nowMs = System.currentTimeMillis()
+        userSettingsStore.saveSettingsSync(userId, clean, updatedAtMs = nowMs, markPendingCloudSync = true)
         _uiState.value = _uiState.value.copy(
             userSettings = clean,
             searchGroundingEnabled = clean.webSearchEnabled
         )
         viewModelScope.launch {
-            userSettingsStore.saveSettings(userId, clean)
+            userSettingsStore.saveSettings(userId, clean, updatedAtMs = nowMs, markPendingCloudSync = true)
+            if (!userId.isNullOrBlank()) {
+                repository.saveAppSettings(userId, clean).onSuccess {
+                    userSettingsStore.markCloudSynced(userId)
+                }
+            }
         }
         if (voiceChanged) {
             saveVoicePreference(clean.selectedVoice)
@@ -629,10 +827,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSpeechLanguage(language: AppLanguage) {
         val userId = _uiState.value.currentUser?.uid
-        _uiState.value = _uiState.value.copy(selectedSpeechLanguage = language)
+        colorPreferencesStore.savePreferredLanguageSync(userId, language)
+        val updatedSettings = _uiState.value.userSettings.copy(
+            appLanguageTag = language.nativeLabel,
+            voiceLanguageTag = language.nativeLabel
+        )
+        val nowMs = System.currentTimeMillis()
+        userSettingsStore.saveSettingsSync(userId, updatedSettings, updatedAtMs = nowMs, markPendingCloudSync = true)
+        _uiState.value = _uiState.value.copy(
+            selectedSpeechLanguage = language,
+            lockedReplyLanguage = language.takeIf { it != AppLanguage.AUTO },
+            userSettings = updatedSettings
+        )
         viewModelScope.launch {
             colorPreferencesStore.savePreferredLanguage(userId, language)
+            userSettingsStore.saveSettings(userId, updatedSettings, updatedAtMs = nowMs, markPendingCloudSync = true)
+            if (!userId.isNullOrBlank()) {
+                repository.saveAppSettings(userId, updatedSettings).onSuccess {
+                    userSettingsStore.markCloudSynced(userId)
+                }
+            }
         }
+    }
+
+    fun setHindiVoiceLock(enabled: Boolean) {
+        val target = if (enabled) AppLanguage.HINDI else AppLanguage.AUTO
+        setSpeechLanguage(target)
+        _uiState.value = _uiState.value.copy(
+            voiceSaveNotice = if (enabled) {
+                "Strict Hindi voice (hi-IN) locked."
+            } else {
+                "Auto language detection restored."
+            }
+        )
     }
 
     fun startVoiceListening(onRecognizedText: (text: String, isFinal: Boolean) -> Unit) {
@@ -690,11 +917,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 voiceOutputManager.stop()
             }
         }
+        val nowMs = System.currentTimeMillis()
+        voicePreferencesStore.savePreferenceSync(
+            userId = userId,
+            voice = voice,
+            autoSpeakResponses = autoSpeakResponses,
+            voiceIdentityConsent = voiceIdentityConsent,
+            updatedAtMs = nowMs,
+            markPendingCloudSync = true
+        )
         _uiState.value = _uiState.value.copy(
             selectedVoice = voice,
             autoSpeakResponses = autoSpeakResponses,
             voiceIdentityConsent = voiceIdentityConsent,
-            userSettings = updatedUserSettings
+            userSettings = updatedUserSettings,
+            voiceSaveNotice = "${voice.displayName} locked for all replies."
         )
 
         viewModelScope.launch {
@@ -703,7 +940,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 userId = userId,
                 voice = voice,
                 autoSpeakResponses = autoSpeakResponses,
-                voiceIdentityConsent = voiceIdentityConsent
+                voiceIdentityConsent = voiceIdentityConsent,
+                updatedAtMs = nowMs,
+                markPendingCloudSync = true
             )
 
             if (!userId.isNullOrBlank()) {
@@ -713,17 +952,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     autoSpeakResponses = autoSpeakResponses,
                     voiceIdentityConsent = voiceIdentityConsent
                 ).onSuccess {
+                    voicePreferencesStore.markCloudSynced(userId)
                     _uiState.value = _uiState.value.copy(
-                        voiceSaveNotice = "${voice.displayName} saved to your Google account."
+                        voiceSaveNotice = "${voice.displayName} locked & synced to your Google account."
                     )
                 }.onFailure {
                     _uiState.value = _uiState.value.copy(
-                        voiceSaveNotice = "${voice.displayName} saved locally (cloud sync pending)."
+                        voiceSaveNotice = "${voice.displayName} locked locally (cloud sync pending)."
                     )
                 }
             } else {
                 _uiState.value = _uiState.value.copy(
-                    voiceSaveNotice = "${voice.displayName} saved on this device. Sign in to sync across devices."
+                    voiceSaveNotice = "${voice.displayName} locked on this device across restarts."
                 )
             }
         }
@@ -733,6 +973,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val userId = _uiState.value.currentUser?.uid
         voiceOutputManager.stop()
         val resetSettings = _uiState.value.userSettings.copy(selectedVoiceId = AiVoiceOption.DEFAULT_VOICE.id)
+        val nowMs = System.currentTimeMillis()
+        voicePreferencesStore.savePreferenceSync(
+            userId = userId,
+            voice = AiVoiceOption.DEFAULT_VOICE,
+            autoSpeakResponses = false,
+            voiceIdentityConsent = false,
+            updatedAtMs = nowMs,
+            markPendingCloudSync = true
+        )
         _uiState.value = _uiState.value.copy(
             selectedVoice = AiVoiceOption.DEFAULT_VOICE,
             autoSpeakResponses = false,
@@ -747,7 +996,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 userId = userId,
                 voice = AiVoiceOption.DEFAULT_VOICE,
                 autoSpeakResponses = false,
-                voiceIdentityConsent = false
+                voiceIdentityConsent = false,
+                updatedAtMs = nowMs,
+                markPendingCloudSync = true
             )
             if (!userId.isNullOrBlank()) {
                 repository.saveVoicePreference(
@@ -755,22 +1006,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     voice = AiVoiceOption.DEFAULT_VOICE,
                     autoSpeakResponses = false,
                     voiceIdentityConsent = false
-                )
+                ).onSuccess {
+                    voicePreferencesStore.markCloudSynced(userId)
+                }
             }
         }
     }
 
     fun previewVoice(voice: AiVoiceOption) {
         val current = _uiState.value.speechPlaybackState
+        val activeLang = _uiState.value.lockedReplyLanguage ?: _uiState.value.selectedSpeechLanguage
         if (current is SpeechPlaybackState.Speaking && current.isPreview && current.voiceOption == voice) {
             voiceOutputManager.stop()
         } else {
-            voiceOutputManager.previewVoice(voice)
+            voiceOutputManager.previewVoice(voice, activeLang)
         }
     }
 
     fun speakMessage(messageId: String, text: String) {
         val current = _uiState.value.speechPlaybackState
+        val activeLang = _uiState.value.lockedReplyLanguage ?: _uiState.value.selectedSpeechLanguage
         when {
             current is SpeechPlaybackState.Speaking && current.utteranceKey == messageId -> {
                 voiceOutputManager.pause()
@@ -779,7 +1034,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 voiceOutputManager.resume(_uiState.value.selectedVoice)
             }
             else -> {
-                voiceOutputManager.speakMessage(messageId, text, _uiState.value.selectedVoice)
+                voiceOutputManager.speakMessage(messageId, text, _uiState.value.selectedVoice, activeLang)
             }
         }
     }
@@ -797,7 +1052,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun replayLastSpeech() {
-        voiceOutputManager.replayLast(_uiState.value.selectedVoice)
+        val activeLang = _uiState.value.lockedReplyLanguage ?: _uiState.value.selectedSpeechLanguage
+        voiceOutputManager.replayLast(_uiState.value.selectedVoice, activeLang)
     }
 
     fun dismissSpeechBanner() {
@@ -984,21 +1240,56 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     errorMessage = null
                 )
 
-                // 1. Analyze intent & language when sending text without video/audio attachment
+                // 1. Analyze intent & resolve sticky conversation language (keeps Hindi locked strictly across turns)
+                val stickyLanguage = if (trimmed.isNotEmpty()) {
+                    com.example.ai.MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+                        text = trimmed,
+                        selectedSpeechLanguage = speechLangHint,
+                        currentLockedLanguage = _uiState.value.lockedReplyLanguage
+                    )
+                } else {
+                    _uiState.value.lockedReplyLanguage ?: speechLangHint
+                }
+                val effectiveLanguageHint = when {
+                    speechLangHint != AppLanguage.AUTO -> speechLangHint
+                    stickyLanguage == AppLanguage.HINDI -> AppLanguage.HINDI
+                    else -> speechLangHint
+                }
                 val canTriggerMediaIntent = (attachment == null || attachment.type == AttachmentType.IMAGE)
                 val intentResult = if (canTriggerMediaIntent && trimmed.isNotEmpty()) {
                     if (fromVoiceInput) {
                         _uiState.value = _uiState.value.copy(retryStatus = "Understanding voice command...")
-                        aiService.analyzeVoiceIntent(trimmed, speechLangHint)
+                        aiService.analyzeVoiceIntent(trimmed, effectiveLanguageHint)
                     } else {
-                        com.example.ai.MultilingualVoiceIntentAnalyzer.analyzeFast(trimmed, AppLanguage.AUTO)
+                        com.example.ai.MultilingualVoiceIntentAnalyzer.analyzeFast(trimmed, effectiveLanguageHint)
                     }
                 } else {
                     com.example.ai.VoiceIntentResult(
                         intent = if (mode == ComposerMode.IMAGE_GEN) VoiceIntentType.IMAGE_GENERATION else VoiceIntentType.QUESTION_OR_EDUCATION,
-                        detectedLanguage = AppLanguage.AUTO,
+                        detectedLanguage = effectiveLanguageHint,
                         imagePrompt = trimmed
                     )
+                }
+
+                val explicitSwitch = if (trimmed.isNotEmpty()) {
+                    com.example.ai.MultilingualVoiceIntentAnalyzer.detectExplicitLanguageRequest(trimmed)
+                } else {
+                    null
+                }
+                val resolvedResponseLanguage = when {
+                    speechLangHint != AppLanguage.AUTO -> speechLangHint
+                    stickyLanguage == AppLanguage.HINDI -> AppLanguage.HINDI
+                    intentResult.detectedLanguage != AppLanguage.AUTO -> intentResult.detectedLanguage
+                    else -> stickyLanguage
+                }
+                val nextLockedLanguage = when {
+                    speechLangHint != AppLanguage.AUTO -> speechLangHint
+                    explicitSwitch != null -> explicitSwitch
+                    resolvedResponseLanguage == AppLanguage.HINDI -> AppLanguage.HINDI
+                    else -> _uiState.value.lockedReplyLanguage
+                }
+                if (nextLockedLanguage != _uiState.value.lockedReplyLanguage) {
+                    _uiState.value = _uiState.value.copy(lockedReplyLanguage = nextLockedLanguage)
                 }
 
                 val dispatchAsVideoGen = canTriggerMediaIntent && intentResult.intent == VoiceIntentType.VIDEO_GENERATION
@@ -1061,7 +1352,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         persistMessageNonBlocking(userId, conv.id, modelMsg)
                         if (shouldSpeakResult) {
-                            voiceOutputManager.speakMessage(modelMsg.id, directCreatorReply, currentVoice)
+                            voiceOutputManager.speakMessage(
+                                modelMsg.id,
+                                directCreatorReply,
+                                currentVoice,
+                                resolvedResponseLanguage
+                            )
                         }
                         return@launch
                     }
@@ -1077,7 +1373,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val videoPrompt = intentResult.imagePrompt.ifBlank { trimmed }
                     val videoResult = aiService.generateVideoStoryboardPlan(
                         prompt = videoPrompt,
-                        targetLanguage = intentResult.detectedLanguage,
+                        targetLanguage = resolvedResponseLanguage,
                         voiceOption = currentVoice,
                         attachmentBitmap = attachment?.bitmap,
                         onStatusUpdate = onStatus
@@ -1108,7 +1404,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 modelMsg.id,
                                 result.storyboardText,
                                 currentVoice,
-                                intentResult.detectedLanguage
+                                resolvedResponseLanguage
                             )
                         }
                     }.onFailure { err ->
@@ -1128,7 +1424,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                     imageResult.onSuccess { generated ->
                         val savedUri = aiService.saveImageLocally(generated.bitmap)
-                        val baseCaption = localizedImageCaption(intentResult.detectedLanguage, userDisplayText)
+                        val baseCaption = localizedImageCaption(resolvedResponseLanguage, userDisplayText)
                         val fullCaption = if (!generated.fallbackNotice.isNullOrBlank()) {
                             "$baseCaption\n\nNote: ${generated.fallbackNotice}"
                         } else {
@@ -1148,7 +1444,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 modelMsg.id,
                                 baseCaption,
                                 currentVoice,
-                                intentResult.detectedLanguage
+                                resolvedResponseLanguage
                             )
                         }
                     }.onFailure { err ->
@@ -1166,7 +1462,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             attachmentBitmap = attachment?.bitmap,
                             enableSearchGrounding = grounding,
                             voiceOption = currentVoice,
-                            targetLanguage = intentResult.detectedLanguage,
+                            targetLanguage = resolvedResponseLanguage,
                             inlineMediaBytes = attachment?.mediaBytes,
                             inlineMediaMimeType = attachment?.mimeType,
                             onStatusUpdate = onStatus
@@ -1191,7 +1487,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                     modelMsg.id,
                                     finalResponseText,
                                     currentVoice,
-                                    intentResult.detectedLanguage
+                                    resolvedResponseLanguage
                                 )
                             }
                         }
@@ -1394,12 +1690,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val currentEmail = _uiState.value.userProfile?.email ?: user?.email
-            // Save synchronously to local store and immediately update UI state so TopBar/Drawer reflect changes instantly
+            // Save synchronously to local store with pending cloud flag so TopBar/Drawer/Settings update immediately and survive restarts
             val immediateProfile = profileLocalStore.saveProfile(
                 userId = scopeId,
                 displayName = cleanName,
                 photoUrl = finalPhotoUrl,
-                email = currentEmail
+                email = currentEmail,
+                markPendingCloudSync = !uid.isNullOrBlank()
             )
             _uiState.value = _uiState.value.copy(userProfile = immediateProfile)
 
@@ -1424,7 +1721,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         userId = uid,
                         displayName = synced.displayName ?: cleanName,
                         photoUrl = cloudPhotoUrl ?: finalPhotoUrl,
-                        email = currentEmail
+                        email = currentEmail,
+                        markPendingCloudSync = false
                     )
                     authManager.updateAuthProfile(cleanName, cloudPhotoUrl?.takeIf { it.startsWith("http") })
                     _uiState.value = _uiState.value.copy(userProfile = merged)
@@ -1461,6 +1759,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             userId = userId ?: "guest",
             sendButtonColor = choice.id,
             plusButtonColor = choice.id,
+            chatBubbleColor = choice.id,
             googleSignInButtonColor = choice.id,
             signOutButtonColor = choice.id,
             playAudioButtonColor = choice.id,
@@ -1468,7 +1767,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
         _uiState.value = _uiState.value.copy(
             themeColorPreference = updated,
-            themeSaveNotice = "All customizable buttons updated to ${choice.displayName}"
+            themeSaveNotice = "All customizable elements updated to ${choice.displayName}"
         )
         persistThemeColorPreference(userId, updated)
     }
@@ -1478,7 +1777,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val updated = ThemeColorPreference.DEFAULT.sanitized(userId ?: "guest")
         _uiState.value = _uiState.value.copy(
             themeColorPreference = updated,
-            themeSaveNotice = "Button colors restored to defaults"
+            themeSaveNotice = "All colors restored to defaults"
         )
         persistThemeColorPreference(userId, updated)
     }
@@ -1488,10 +1787,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persistThemeColorPreference(userId: String?, preference: ThemeColorPreference) {
+        val nowMs = System.currentTimeMillis()
+        colorPreferencesStore.saveThemePreferenceSync(userId, preference, updatedAtMs = nowMs, markPendingCloudSync = true)
         viewModelScope.launch {
-            colorPreferencesStore.saveThemePreference(userId, preference)
+            colorPreferencesStore.saveThemePreference(userId, preference, updatedAtMs = nowMs)
             if (!userId.isNullOrBlank()) {
-                repository.saveThemePreference(userId, preference)
+                repository.saveThemePreference(userId, preference).onSuccess {
+                    colorPreferencesStore.markThemeCloudSynced(userId)
+                }
             }
         }
     }
@@ -1532,6 +1835,51 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } else {
                         val msg = e.localizedMessage ?: "Google Sign-In failed. Please try again."
+                        _uiState.value = _uiState.value.copy(
+                            isAuthBusy = false,
+                            authErrorMessage = msg,
+                            profileErrorMessage = msg,
+                            errorMessage = msg
+                        )
+                    }
+                }
+        }
+    }
+
+    fun switchGoogleAccount(activityContext: Context) {
+        voiceInputManager.cancel()
+        voiceOutputManager.stop()
+        activeGenerationJob?.cancel()
+        observeMessagesJob?.cancel()
+        observeConversationsJob?.cancel()
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                isAuthBusy = true,
+                errorMessage = null,
+                authErrorMessage = null,
+                authSuccessNotice = null,
+                profileErrorMessage = null
+            )
+            authManager.signOut()
+            authManager.signInWithGoogle(activityContext)
+                .onSuccess { user ->
+                    val identity = user.email ?: user.displayName ?: "Google Account"
+                    _uiState.value = _uiState.value.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = null,
+                        profileErrorMessage = null,
+                        authSuccessNotice = "Switched account to $identity"
+                    )
+                }
+                .onFailure { e ->
+                    Log.w(TAG, "Switch account result: ${e.message}", e)
+                    if (e is GoogleSignInCancelledException) {
+                        _uiState.value = _uiState.value.copy(
+                            isAuthBusy = false,
+                            authErrorMessage = null
+                        )
+                    } else {
+                        val msg = e.localizedMessage ?: "Unable to switch Google account. Please try again."
                         _uiState.value = _uiState.value.copy(
                             isAuthBusy = false,
                             authErrorMessage = msg,

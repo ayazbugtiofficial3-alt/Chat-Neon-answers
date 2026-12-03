@@ -25,24 +25,24 @@ enum class AiVoiceOption(
     MALE_VOICE(
         id = "male_voice",
         displayName = "Male Voice (Man)",
-        description = "Warm, clear masculine voice.",
-        ttsPitch = 0.88f,
-        fallbackNoGenderPackPitch = 0.74f,
-        ttsSpeechRate = 0.98f,
+        description = "Warm, deep masculine timbre — distinct male profile.",
+        ttsPitch = 0.78f,
+        fallbackNoGenderPackPitch = 0.66f,
+        ttsSpeechRate = 0.95f,
         preferredGenderHint = VoiceGenderHint.MALE,
         stylePrompt = "Use a natural, warm, confident masculine conversational style.",
-        samplePreviewText = "Hi there! This is Neon Chat speaking with the Man voice. Ready whenever you are."
+        samplePreviewText = "Hi there! This is Neon Chat speaking with the Male Voice. Clear, warm, and locked to your preference."
     ),
     FEMALE_VOICE(
         id = "female_voice",
         displayName = "Female Voice",
-        description = "Natural, bright feminine voice.",
-        ttsPitch = 1.06f,
-        fallbackNoGenderPackPitch = 1.12f,
-        ttsSpeechRate = 1.02f,
+        description = "Bright, melodic feminine timbre — distinct female profile.",
+        ttsPitch = 1.15f,
+        fallbackNoGenderPackPitch = 1.24f,
+        ttsSpeechRate = 1.03f,
         preferredGenderHint = VoiceGenderHint.FEMALE,
-        stylePrompt = "Use a natural, warm, and friendly conversational style.",
-        samplePreviewText = "Hello! I'm Neon Chat speaking in the Female Voice. How can I help you today?"
+        stylePrompt = "Use a natural, warm, and friendly feminine conversational style.",
+        samplePreviewText = "Hello! I'm Neon Chat speaking in the Female Voice. Crisp, bright, and locked to your preference."
     ),
     CHILD_VOICE(
         id = "child_voice",
@@ -58,23 +58,23 @@ enum class AiVoiceOption(
     DEEP_MALE_VOICE(
         id = "deep_male_voice",
         displayName = "Deep Male Voice",
-        description = "Calm, deep resonant masculine voice.",
-        ttsPitch = 0.74f,
-        fallbackNoGenderPackPitch = 0.62f,
-        ttsSpeechRate = 0.92f,
+        description = "Rich, deep bass masculine voice.",
+        ttsPitch = 0.66f,
+        fallbackNoGenderPackPitch = 0.56f,
+        ttsSpeechRate = 0.89f,
         preferredGenderHint = VoiceGenderHint.MALE,
-        stylePrompt = "Respond in a calm, composed, grounded speaking style.",
-        samplePreviewText = "Welcome to Neon Chat. This is the Deep Male Voice, calm and ready to help."
+        stylePrompt = "Respond in a calm, composed, grounded masculine speaking style.",
+        samplePreviewText = "Welcome to Neon Chat. This is the Deep Male Voice, rich and steady for every reply."
     ),
     SOFT_FEMALE_VOICE(
         id = "soft_female_voice",
         displayName = "Soft Female Voice",
-        description = "Gentle, soothing feminine voice.",
-        ttsPitch = 1.14f,
-        fallbackNoGenderPackPitch = 1.20f,
+        description = "Gentle, airy feminine voice.",
+        ttsPitch = 1.22f,
+        fallbackNoGenderPackPitch = 1.30f,
         ttsSpeechRate = 0.95f,
         preferredGenderHint = VoiceGenderHint.FEMALE,
-        stylePrompt = "Respond in a gentle, clear, and thoughtful speaking style.",
+        stylePrompt = "Respond in a gentle, clear, and thoughtful feminine speaking style.",
         samplePreviewText = "Hi, this is the Soft Female Voice on Neon Chat. Let's explore your ideas clearly."
     ),
     PROFESSIONAL_VOICE(
@@ -83,7 +83,7 @@ enum class AiVoiceOption(
         description = "Crisp, clear studio articulation.",
         ttsPitch = 0.98f,
         fallbackNoGenderPackPitch = 0.98f,
-        ttsSpeechRate = 1.03f,
+        ttsSpeechRate = 1.02f,
         preferredGenderHint = VoiceGenderHint.NEUTRAL,
         stylePrompt = "Respond in a clear, concise, and professional speaking style.",
         samplePreviewText = "Hello. Neon Chat Professional Voice is active, delivering clear and structured answers."
@@ -94,11 +94,29 @@ enum class AiVoiceOption(
         description = "Relaxed, upbeat everyday style.",
         ttsPitch = 1.04f,
         fallbackNoGenderPackPitch = 1.04f,
-        ttsSpeechRate = 1.08f,
+        ttsSpeechRate = 1.06f,
         preferredGenderHint = VoiceGenderHint.NEUTRAL,
         stylePrompt = "Respond in a relaxed, approachable, everyday conversational style.",
         samplePreviewText = "Hey! This is Neon Chat's Casual Voice. Tell me what's on your mind and let's dive in."
     );
+
+    fun hindiSamplePreviewText(): String = when (this) {
+        MALE_VOICE -> "नमस्ते! मैं नियॉन चैट की पुरुष आवाज़ बोल रहा हूँ। आपकी भाषा और आवाज़ अब लॉक है।"
+        DEEP_MALE_VOICE -> "नमस्ते! यह नियॉन चैट की गहरी पुरुष आवाज़ है, हर जवाब में स्थिर और स्पष्ट।"
+        FEMALE_VOICE -> "नमस्ते! मैं नियॉन चैट की महिला आवाज़ बोल रही हूँ। आपकी पसंद अब स्थायी रूप से लॉक है।"
+        SOFT_FEMALE_VOICE -> "नमस्ते! यह नियॉन चैट की मधुर महिला आवाज़ है, शांत और स्पष्ट।"
+        CHILD_VOICE -> "नमस्ते! मैं नियॉन चैट की यंग आवाज़ बोल रहा हूँ, पूछिए जो पूछना है!"
+        PROFESSIONAL_VOICE -> "नमस्ते। नियॉन चैट की प्रोफेशनल आवाज़ सक्रिय है।"
+        CASUAL_VOICE -> "नमस्ते! यह नियॉन चैट की कैज़ुअल आवाज़ है। बताइए मैं आपकी क्या मदद कर सकता हूँ?"
+    }
+
+    val genderCategoryLabel: String
+        get() = when (preferredGenderHint) {
+            VoiceGenderHint.MALE -> "Male"
+            VoiceGenderHint.FEMALE -> "Female"
+            VoiceGenderHint.CHILD -> "Youth"
+            VoiceGenderHint.NEUTRAL -> "Balanced"
+        }
 
     companion object {
         val DEFAULT_VOICE: AiVoiceOption = PROFESSIONAL_VOICE

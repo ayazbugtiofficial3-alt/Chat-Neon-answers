@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +72,7 @@ fun ChatTopBar(
     onOpenSettingsHub: () -> Unit,
     onVipClick: () -> Unit,
     onAccountClick: () -> Unit,
+    onSignOutAndSignIn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = NeonTheme.palette
@@ -199,7 +202,7 @@ fun ChatTopBar(
                     }
                 }
 
-                // Visible Circular Profile Avatar (with guaranteed monogram/icon fallback + live refresh)
+                // Visible Circular Profile Avatar (Tap = open Settings, Drag/Swipe = Sign Out & Google Sign In)
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = palette.surfaceElevated,
@@ -215,7 +218,15 @@ fun ChatTopBar(
                     modifier = Modifier
                         .height(44.dp)
                         .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onAccountClick)
+                        .clickable(onClick = onOpenSettingsHub)
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { },
+                                onDragEnd = { onSignOutAndSignIn() },
+                                onDragCancel = { },
+                                onDrag = { change, _ -> change.consume() }
+                            )
+                        }
                         .testTag("account_profile_button")
                 ) {
                     Row(

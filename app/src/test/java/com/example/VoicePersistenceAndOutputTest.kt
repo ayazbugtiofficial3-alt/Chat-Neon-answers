@@ -78,4 +78,28 @@ class VoicePersistenceAndOutputTest {
         assertTrue(chunks.isNotEmpty())
         assertTrue(chunks.joinToString(" ").contains("Ayaz Bugti"))
     }
+
+    @Test
+    fun `synchronous voice lock survives immediate restart and tracks pending cloud sync`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store1 = VoicePreferencesStore(context)
+        store1.savePreferenceSync(
+            userId = "sync_user",
+            voice = AiVoiceOption.MALE_VOICE,
+            autoSpeakResponses = true,
+            voiceIdentityConsent = false,
+            updatedAtMs = 123456L,
+            markPendingCloudSync = true
+        )
+
+        val store2 = VoicePreferencesStore(context)
+        val restored = store2.getPreferenceSync("sync_user")
+        assertEquals(AiVoiceOption.MALE_VOICE, restored.selectedVoice)
+        assertTrue(restored.autoSpeakResponses)
+        assertTrue(store2.hasLocalPreferenceSync("sync_user"))
+        assertTrue(store2.hasPendingCloudSync("sync_user"))
+
+        store2.markCloudSynced("sync_user")
+        assertFalse(store2.hasPendingCloudSync("sync_user"))
+    }
 }

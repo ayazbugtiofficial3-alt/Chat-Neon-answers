@@ -286,10 +286,19 @@ test("Profile editing and Theme Color preferences: owner CRUD succeeds; cross-us
     })
   );
 
+  // Partial update including new colors and chatBubbleColor succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("preferences").doc("theme").update({
+      sendButtonColor: "orange",
+      chatBubbleColor: "crimson",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
   // Invalid color choice rejected
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("preferences").doc("theme").update({
-      sendButtonColor: "orange",
+      sendButtonColor: "invalid_neon_color",
       updatedAt: new Date(Date.now() - 500),
     })
   );
