@@ -140,6 +140,12 @@ dependencies {
   "ksp"(libs.moshi.kotlin.codegen)
 }
 
+tasks.register<Copy>("syncNeonApk") {
+  dependsOn("assembleDebug")
+  from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+  into(rootProject.layout.projectDirectory.dir("neon"))
+}
+
 tasks.register<Copy>("copyAppFolderApk") {
   dependsOn("assembleDebug")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
@@ -147,7 +153,7 @@ tasks.register<Copy>("copyAppFolderApk") {
 }
 
 tasks.register<Copy>("syncDownloadApk") {
-  dependsOn("assembleDebug", "copyAppFolderApk")
+  dependsOn("assembleDebug", "copyAppFolderApk", "syncNeonApk")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   into(rootProject.layout.projectDirectory.dir("download"))
 }
