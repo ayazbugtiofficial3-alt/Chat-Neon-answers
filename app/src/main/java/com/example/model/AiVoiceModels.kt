@@ -110,6 +110,16 @@ enum class AiVoiceOption(
         CASUAL_VOICE -> "नमस्ते! यह नियॉन चैट की कैज़ुअल आवाज़ है। बताइए मैं आपकी क्या मदद कर सकता हूँ?"
     }
 
+    fun urduSamplePreviewText(): String = when (this) {
+        MALE_VOICE -> "سلام! میں نیون چیٹ کی مردانہ آواز بول رہا ہوں۔ آپ کی زبان اور آواز اب لاک ہے۔"
+        DEEP_MALE_VOICE -> "سلام! یہ نیون چیٹ کی گہری مردانہ آواز ہے، ہر جواب میں واضح اور مستحکم۔"
+        FEMALE_VOICE -> "سلام! میں نیون چیٹ کی زنانہ آواز بول رہی ہوں۔ آپ کی پسند مستقل طور پر محفوظ ہے۔"
+        SOFT_FEMALE_VOICE -> "سلام! یہ نیون چیٹ کی نرم زنانہ آواز ہے، پرسکون اور واضح۔"
+        CHILD_VOICE -> "سلام! میں نیون چیٹ کی نوجوان آواز ہوں، پوچھیے جو پوچھنا ہے!"
+        PROFESSIONAL_VOICE -> "سلام۔ نیون چیٹ کی پروفیشنل آواز فعال ہے۔"
+        CASUAL_VOICE -> "سلام! یہ نیون چیٹ کی دوستانہ آواز ہے۔ بتائیے میں آپ کی کیا مدد کروں؟"
+    }
+
     val genderCategoryLabel: String
         get() = when (preferredGenderHint) {
             VoiceGenderHint.MALE -> "Male"

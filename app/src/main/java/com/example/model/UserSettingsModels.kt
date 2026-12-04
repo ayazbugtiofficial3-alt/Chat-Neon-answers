@@ -89,7 +89,7 @@ data class AppGeneralSettings(
     ),
     
     // General settings properties & aliases
-    val appLanguageTag: String = "English (US)",
+    val appLanguageTag: String = "हिन्दी",
     val referencePhotoUris: List<String> = emptyList(),
     val referencePhotos: List<ReferencePhotoItem> = emptyList(),
     val visualAnswersEnabled: Boolean = true,
@@ -115,10 +115,14 @@ data class AppGeneralSettings(
         get() = AiVoiceOption.fromId(selectedVoiceId)
 
     val voiceLanguage: AppLanguage
-        get() = AppLanguage.entries.firstOrNull { it.nativeLabel == voiceLanguageTag || it.displayLabel == voiceLanguageTag } ?: AppLanguage.AUTO
+        get() = AppLanguage.entries.firstOrNull { it.nativeLabel == voiceLanguageTag || it.displayLabel == voiceLanguageTag }
+            ?.let { com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(it) }
+            ?: AppLanguage.HINDI
 
     val appLanguage: AppLanguage
-        get() = AppLanguage.entries.firstOrNull { it.nativeLabel == appLanguageTag || it.displayLabel == appLanguageTag } ?: AppLanguage.ENGLISH
+        get() = AppLanguage.entries.firstOrNull { it.nativeLabel == appLanguageTag || it.displayLabel == appLanguageTag }
+            ?.let { com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(it) }
+            ?: AppLanguage.HINDI
 
     companion object {
         val DEFAULT = AppGeneralSettings()

@@ -21,22 +21,30 @@ class CreatorIdentityConfigTest {
     }
 
     @Test
-    fun `creator questions return exact expected responses`() {
+    fun `creator questions return Hindi or Urdu responses naming Ayaz Bugti`() {
         assertEquals(
-            "I was created by Ayaz Bugti.",
+            CreatorIdentityConfig.RESPONSE_WHO_CREATED_YOU,
             CreatorIdentityConfig.matchDirectCreatorResponse("Who created you?")
         )
         assertEquals(
-            "Ayaz Bugti is the creator and developer of Neon Chat.",
+            CreatorIdentityConfig.RESPONSE_WHO_CREATED_YOU,
+            CreatorIdentityConfig.matchDirectCreatorResponse("तुम्हें किसने बनाया?")
+        )
+        assertEquals(
+            CreatorIdentityConfig.RESPONSE_WHO_CREATED_YOU_URDU,
+            CreatorIdentityConfig.matchDirectCreatorResponse("تمہیں کس نے بنایا؟", com.example.ai.AppLanguage.AUTO)
+        )
+        assertEquals(
+            CreatorIdentityConfig.RESPONSE_WHO_IS_AYAZ,
             CreatorIdentityConfig.matchDirectCreatorResponse("Who is Ayaz Bugti?")
         )
         assertEquals(
-            "Because Ayaz Bugti is the developer who created Neon Chat.",
+            CreatorIdentityConfig.RESPONSE_WHY_MENTION_AYAZ,
             CreatorIdentityConfig.matchDirectCreatorResponse("Why do you mention Ayaz Bugti?")
         )
 
         val contactReply = CreatorIdentityConfig.matchDirectCreatorResponse("Can I contact Ayaz?")
-        assertTrue(contactReply != null && contactReply.contains("cannot share private contact", ignoreCase = true))
+        assertTrue(contactReply != null && contactReply == CreatorIdentityConfig.RESPONSE_CAN_I_CONTACT_AYAZ)
 
         assertNull(CreatorIdentityConfig.matchDirectCreatorResponse("Explain quantum computing"))
     }

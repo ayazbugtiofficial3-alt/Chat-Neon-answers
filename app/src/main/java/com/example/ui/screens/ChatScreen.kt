@@ -123,6 +123,7 @@ import com.example.ui.theme.NeonPink
 import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.NeonTheme
 import com.example.ui.theme.SuccessGreen
+import com.example.ui.camera.LiveCameraVisionScreen
 import com.example.ui.viewmodel.ChatViewModel
 import com.example.voice.SpeechPlaybackState
 import kotlinx.coroutines.delay
@@ -394,6 +395,9 @@ fun ChatScreen(
                             onRemoveAttachment = {
                                 viewModel.removeAttachment()
                             },
+                            onOpenLiveCamera = {
+                                viewModel.openLiveCamera()
+                            },
                             resetTrigger = uiState.newChatTransitionNonce,
                             applyNavBarsPadding = false
                         )
@@ -643,9 +647,17 @@ fun ChatScreen(
 
                     // Active Voice Playback Banner (Pause / Resume / Stop / Replay)
                     val playback = uiState.speechPlaybackState
-                    val showPlaybackBar = (playback is SpeechPlaybackState.Speaking && !playback.isPreview) ||
-                        (playback is SpeechPlaybackState.Paused && !playback.isPreview) ||
-                        playback is SpeechPlaybackState.Completed
+                    val isLiveCameraUtterance = when (playback) {
+                        is SpeechPlaybackState.Speaking -> playback.utteranceKey.startsWith("live_cam_")
+                        is SpeechPlaybackState.Paused -> playback.utteranceKey.startsWith("live_cam_")
+                        is SpeechPlaybackState.Completed -> playback.utteranceKey.startsWith("live_cam_")
+                        else -> false
+                    }
+                    val showPlaybackBar = !isLiveCameraUtterance && (
+                        (playback is SpeechPlaybackState.Speaking && !playback.isPreview) ||
+                            (playback is SpeechPlaybackState.Paused && !playback.isPreview) ||
+                            playback is SpeechPlaybackState.Completed
+                        )
                     AnimatedVisibility(
                         visible = showPlaybackBar,
                         enter = fadeIn(),
@@ -1015,6 +1027,23 @@ fun ChatScreen(
             onGenerateMusic = { prompt -> viewModel.generateMusic(prompt) },
             onShareToChat = { track -> viewModel.shareMusicToChat(track) },
             onSaveTrack = { track -> viewModel.saveMusicTrack(track) }
+        )
+    }
+
+    // LOCKED FEATURE: Full-Screen Live Camera Vision + Colorful Wave + Google Search
+    // Rendered directly (without alpha fade Animation wrapper) so hardware PreviewView never glitches
+    if (uiState.liveCameraState.isActive) {
+        LiveCameraVisionScreen(
+            state = uiState.liveCameraState,
+            onCameraFrame = { bitmap -> viewModel.onLiveCameraFrame(bitmap) },
+            onToggleMic = { viewModel.toggleLiveCameraMic() },
+            onInterruptAndAsk = { viewModel.interruptAndAskLiveCamera() },
+            onToggleLens = { viewModel.toggleLiveCameraLens() },
+            onToggleTorch = { viewModel.toggleLiveCameraTorch() },
+            onPermissionsUpdated = { hasCam, hasMic ->
+                viewModel.onLiveCameraPermissionsUpdated(hasCam, hasMic)
+            },
+            onClose = { viewModel.closeLiveCamera() }
         )
     }
 }

@@ -35,7 +35,7 @@ class SettingsPersistenceAndStorageTest {
         assertEquals("Codex v2 (Fast Reasoning)", defaults.codexVersionMode)
         assertTrue(defaults.keepSignedInAcrossRestarts)
         assertTrue(defaults.loginVerificationAlerts)
-        assertEquals("English (US)", defaults.appLanguageTag)
+        assertEquals("हिन्दी", defaults.appLanguageTag)
     }
 
     @Test

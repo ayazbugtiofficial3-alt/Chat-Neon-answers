@@ -177,12 +177,14 @@ class ColorPreferencesStore(private val context: Context) {
 
     fun getPreferredLanguageSync(userId: String?): AppLanguage {
         val raw = fastColorPrefs.getString(syncKey(userId, "preferred_language"), null)
-        return AppLanguage.entries.firstOrNull { it.name == raw } ?: AppLanguage.AUTO
+        val parsed = AppLanguage.entries.firstOrNull { it.name == raw } ?: AppLanguage.HINDI
+        return com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(parsed)
     }
 
     fun savePreferredLanguageSync(userId: String?, language: AppLanguage) {
+        val sanitized = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(language)
         fastColorPrefs.edit()
-            .putString(syncKey(userId, "preferred_language"), language.name)
+            .putString(syncKey(userId, "preferred_language"), sanitized.name)
             .commit()
     }
 
@@ -191,7 +193,8 @@ class ColorPreferencesStore(private val context: Context) {
         val prefs = context.colorPreferencesDataStore.data.map { it }.first()
         val raw = prefs[preferredLanguageKey(userId)]
         val resolved = if (raw != null) {
-            AppLanguage.entries.firstOrNull { it.name == raw } ?: syncLang
+            val parsed = AppLanguage.entries.firstOrNull { it.name == raw } ?: syncLang
+            com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(parsed)
         } else {
             syncLang
         }
@@ -200,9 +203,10 @@ class ColorPreferencesStore(private val context: Context) {
     }
 
     suspend fun savePreferredLanguage(userId: String?, language: AppLanguage) {
-        savePreferredLanguageSync(userId, language)
+        val sanitized = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(language)
+        savePreferredLanguageSync(userId, sanitized)
         context.colorPreferencesDataStore.edit { prefs ->
-            prefs[preferredLanguageKey(userId)] = language.name
+            prefs[preferredLanguageKey(userId)] = sanitized.name
         }
     }
 }

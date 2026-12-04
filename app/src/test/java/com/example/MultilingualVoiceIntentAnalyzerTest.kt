@@ -12,42 +12,46 @@ import org.junit.Test
 class MultilingualVoiceIntentAnalyzerTest {
 
     @Test
-    fun `detects Hindi Urdu Arabic and English scripts accurately`() {
+    fun `enforces Hindi and Urdu only across all scripts including ASCII greetings`() {
         assertEquals(
             AppLanguage.HINDI,
-            MultilingualVoiceIntentAnalyzer.detectLanguage("प्रकाश संश्लेषण क्या है समझाओ")
+            MultilingualVoiceIntentAnalyzer.detectLanguage("प्रकाश संश्लेषण क्या है समझाओ", AppLanguage.AUTO)
         )
         assertEquals(
             AppLanguage.URDU,
-            MultilingualVoiceIntentAnalyzer.detectLanguage("سمندر کی خوبصورت تصویر بناؤ")
+            MultilingualVoiceIntentAnalyzer.detectLanguage("سمندر کی خوبصورت تصویر بناؤ", AppLanguage.AUTO)
         )
         assertEquals(
-            AppLanguage.ARABIC,
-            MultilingualVoiceIntentAnalyzer.detectLanguage("مرحبا، ما هو الذكاء الاصطناعي؟")
+            AppLanguage.URDU,
+            MultilingualVoiceIntentAnalyzer.detectLanguage("مرحبا، ما هو الذكاء الاصطناعي؟", AppLanguage.AUTO)
         )
         assertEquals(
-            AppLanguage.ENGLISH,
-            MultilingualVoiceIntentAnalyzer.detectLanguage("Explain how quantum computers work")
+            AppLanguage.HINDI,
+            MultilingualVoiceIntentAnalyzer.detectLanguage("Explain how quantum computers work", AppLanguage.AUTO)
+        )
+        assertEquals(
+            AppLanguage.HINDI,
+            MultilingualVoiceIntentAnalyzer.detectLanguage("hi, how are you", AppLanguage.AUTO)
         )
     }
 
     @Test
     fun `detects image generation commands in Hindi Urdu Arabic and English`() {
-        val hindiImg = MultilingualVoiceIntentAnalyzer.analyzeFast("एक खूबसूरत सूर्यास्त की तस्वीर बनाओ")
+        val hindiImg = MultilingualVoiceIntentAnalyzer.analyzeFast("एक खूबसूरत सूर्यास्त की तस्वीर बनाओ", AppLanguage.AUTO)
         assertEquals(VoiceIntentType.IMAGE_GENERATION, hindiImg.intent)
         assertEquals(AppLanguage.HINDI, hindiImg.detectedLanguage)
 
-        val urduImg = MultilingualVoiceIntentAnalyzer.analyzeFast("سمندر کی تصویر بناؤ")
+        val urduImg = MultilingualVoiceIntentAnalyzer.analyzeFast("سمندر کی تصویر بناؤ", AppLanguage.AUTO)
         assertEquals(VoiceIntentType.IMAGE_GENERATION, urduImg.intent)
         assertEquals(AppLanguage.URDU, urduImg.detectedLanguage)
 
-        val arabicImg = MultilingualVoiceIntentAnalyzer.analyzeFast("ارسم صورة قطة لطيفة")
+        val arabicImg = MultilingualVoiceIntentAnalyzer.analyzeFast("ارسم صورة قطة لطيفة", AppLanguage.AUTO)
         assertEquals(VoiceIntentType.IMAGE_GENERATION, arabicImg.intent)
-        assertEquals(AppLanguage.ARABIC, arabicImg.detectedLanguage)
+        assertEquals(AppLanguage.URDU, arabicImg.detectedLanguage)
 
-        val englishImg = MultilingualVoiceIntentAnalyzer.analyzeFast("Generate a futuristic city photo")
-        assertEquals(VoiceIntentType.IMAGE_GENERATION, englishImg.intent)
-        assertEquals(AppLanguage.ENGLISH, englishImg.detectedLanguage)
+        val englishPromptImg = MultilingualVoiceIntentAnalyzer.analyzeFast("Generate a futuristic city photo", AppLanguage.AUTO)
+        assertEquals(VoiceIntentType.IMAGE_GENERATION, englishPromptImg.intent)
+        assertEquals(AppLanguage.HINDI, englishPromptImg.detectedLanguage)
 
         val dubaiImg = MultilingualVoiceIntentAnalyzer.analyzeFast("Dubai photo create")
         assertEquals(VoiceIntentType.IMAGE_GENERATION, dubaiImg.intent)
@@ -161,7 +165,7 @@ class MultilingualVoiceIntentAnalyzerTest {
             MultilingualVoiceIntentAnalyzer.detectLanguage("Hindi mein samjhao")
         )
 
-        // Follow-up mixed/neutral message stays strictly locked to Hindi
+        // Follow-up neutral or English-looking message stays strictly locked to Hindi (never English)
         assertEquals(
             AppLanguage.HINDI,
             MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
@@ -170,10 +174,8 @@ class MultilingualVoiceIntentAnalyzerTest {
                 currentLockedLanguage = AppLanguage.HINDI
             )
         )
-
-        // Explicit request to switch back to English unlocks cleanly
         assertEquals(
-            AppLanguage.ENGLISH,
+            AppLanguage.HINDI,
             MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
                 text = "Explain in English now",
                 selectedSpeechLanguage = AppLanguage.AUTO,
@@ -181,7 +183,26 @@ class MultilingualVoiceIntentAnalyzerTest {
             )
         )
 
+        // Switching explicitly to Urdu locks Urdu, never English
+        assertEquals(
+            AppLanguage.URDU,
+            MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+                text = "Reply in Urdu",
+                selectedSpeechLanguage = AppLanguage.AUTO,
+                currentLockedLanguage = AppLanguage.HINDI
+            )
+        )
+
         assertEquals("hi-IN", VoiceOutputManager.resolveTargetLocaleTag(AppLanguage.HINDI))
+        assertEquals("hi-IN", VoiceOutputManager.resolveTargetLocaleTag(AppLanguage.ENGLISH))
+        assertEquals("hi-IN", VoiceOutputManager.resolveTargetLocaleTag(AppLanguage.AUTO))
+        assertEquals("ur-PK", VoiceOutputManager.resolveTargetLocaleTag(AppLanguage.URDU))
+
+        // Short & medium Hindi greeting replies stay in 1 contiguous chunk to avoid stuttering
+        val greetingChunks = VoiceOutputManager.splitIntoChunks(
+            "नमस्ते! मैं बिल्कुल ठीक हूँ। बताइए मैं आपकी क्या मदद कर सकता हूँ?"
+        )
+        assertEquals(1, greetingChunks.size)
     }
 
     @Test

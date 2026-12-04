@@ -141,9 +141,9 @@ class PermanentMemoryStore(context: Context) {
         return """
             Permanent Memory & Assistant Intelligence:
             - You have complete world knowledge (science, history, technology, current events, coding, poetry, entertainment, and general facts).
-            - Always reply in the exact same language the user speaks (Hindi, Urdu, English, Hinglish, or Arabic).
+            - Always reply strictly in Hindi (हिन्दी) or Urdu (اردو) ONLY — NEVER reply in English even if the user writes in English.
             - $userInfo$factsBlock
-            - Never crash or produce cryptic errors; always give clear, accurate, helpful answers.
+            - Never crash or produce cryptic errors; always give clear, accurate, helpful answers in Hindi or Urdu.
         """.trimIndent()
     }
 
@@ -163,17 +163,13 @@ class PermanentMemoryStore(context: Context) {
         if (askingOwnName) {
             return if (memory.userName.isNotBlank()) {
                 when (language) {
-                    AppLanguage.HINDI -> "आपका नाम ${memory.userName} है! मुझे यह हमेशा याद रहेगा।"
                     AppLanguage.URDU -> "آپ کا نام ${memory.userName} ہے! مجھے یہ ہمیشہ یاد رہے گا۔"
-                    AppLanguage.ARABIC -> "اسمك هو ${memory.userName}! سأتذكره دائماً."
-                    else -> "Your name is ${memory.userName}! I remember it permanently."
+                    else -> "आपका नाम ${memory.userName} है! मुझे यह हमेशा याद रहेगा।"
                 }
             } else {
                 when (language) {
-                    AppLanguage.HINDI -> "आपने अभी मुझे अपना नाम नहीं बताया है। कृपया अपना नाम बताएं, मैं इसे हमेशा के लिए याद रखूँगा!"
                     AppLanguage.URDU -> "آپ نے ابھی مجھے اپنا نام نہیں بتایا۔ براہِ کرم اپنا نام بتائیں، میں اسے ہمیشہ یاد رکھوں گا!"
-                    AppLanguage.ARABIC -> "لم تخبرني باسمك بعد. أخبرني باسمك وسأتذكره دائماً!"
-                    else -> "You haven't told me your name yet! Let me know your name and I'll remember it permanently."
+                    else -> "आपने अभी मुझे अपना नाम नहीं बताया है। कृपया अपना नाम बताएं, मैं इसे हमेशा के लिए याद रखूँगा!"
                 }
             }
         }
@@ -181,10 +177,8 @@ class PermanentMemoryStore(context: Context) {
         val justSharedName = extractUserName(prompt)
         if (!justSharedName.isNullOrBlank() && prompt.length <= 45) {
             return when (language) {
-                AppLanguage.HINDI -> "नमस्ते $justSharedName! मुझे खुशी हुई — मैंने आपका नाम हमेशा के लिए याद कर लिया है। मैं आपकी क्या मदद कर सकता हूँ?"
                 AppLanguage.URDU -> "سلام $justSharedName! خوشی ہوئی — میں نے آپ کا نام ہمیشہ کے لیے یاد رکھ لیا ہے۔ میں آپ کی کیا مدد کروں؟"
-                AppLanguage.ARABIC -> "أهلاً بك يا $justSharedName! لقد حفظت اسمك بشكل دائم. كيف يمكنني مساعدتك اليوم؟"
-                else -> "Nice to meet you, $justSharedName! I've permanently remembered your name. How can I help you today?"
+                else -> "नमस्ते $justSharedName! मुझे खुशी हुई — मैंने आपका नाम हमेशा के लिए याद कर लिया है। मैं आपकी क्या मदद कर सकता हूँ?"
             }
         }
 

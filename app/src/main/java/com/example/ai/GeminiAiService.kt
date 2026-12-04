@@ -15,6 +15,8 @@ import com.example.model.AiVoiceOption
 import com.example.model.AttachmentType
 import com.example.model.ChatMessage
 import com.example.model.PendingAttachment
+import com.example.ui.camera.LiveCameraThrottler
+import kotlin.math.max
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -23,9 +25,11 @@ import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.TextPart
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -34,6 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -85,6 +90,19 @@ data class VideoStoryboardResult(
     val keyframeErrorNote: String? = null
 )
 
+data class LiveVisionSource(
+    val title: String,
+    val uri: String
+)
+
+data class LiveVisionResult(
+    val detectedLabel: String,
+    val spokenText: String,
+    val hasNewChange: Boolean,
+    val usedGoogleSearch: Boolean,
+    val sources: List<LiveVisionSource> = emptyList()
+)
+
 class GeminiAiService(
     private val context: Context,
     private val apiKeyStore: ApiKeyPreferencesStore = ApiKeyPreferencesStore(context),
@@ -99,34 +117,55 @@ class GeminiAiService(
             .build()
     }
 
+    private val cachedTextModels = ConcurrentHashMap<String, List<NamedGenerativeModel>>()
+    private val cachedLiveModels = ConcurrentHashMap<String, List<NamedGenerativeModel>>()
+
     fun hasSavedGeminiApiKey(): Boolean = apiKeyStore.loadSync().hasValidGeminiKey
 
     private fun buildFullSystemInstruction(
         voiceOption: AiVoiceOption,
         targetLanguage: AppLanguage
     ): String {
+        val strictLang = MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(targetLanguage)
         val base = CreatorIdentityConfig.buildSystemInstructionBlock(
             voiceStylePrompt = voiceOption.stylePrompt,
-            targetLanguageInstruction = targetLanguage.instructionName
+            targetLanguageInstruction = strictLang.instructionName
         )
         val memoryBlock = permanentMemoryStore.buildMemorySystemPrompt()
         return "$base\n\n$memoryBlock"
     }
 
+    private fun fastConfigFor(level: ThinkingLevel, maxTokens: Int? = null) = generationConfig {
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+        if (maxTokens != null) {
+            maxOutputTokens = maxTokens
+        }
+    }
+
     private fun buildTextModelsForVoice(
         voiceOption: AiVoiceOption,
-        targetLanguage: AppLanguage = AppLanguage.AUTO,
+        targetLanguage: AppLanguage = AppLanguage.HINDI,
         enableSearchGrounding: Boolean = false
     ): List<NamedGenerativeModel> {
+        val strictLang = MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(targetLanguage)
+        val cacheKey = "${voiceOption.id}_${strictLang.name}_$enableSearchGrounding"
+        cachedTextModels[cacheKey]?.let { return it }
+
         val instruction = content {
-            text(buildFullSystemInstruction(voiceOption, targetLanguage))
+            text(buildFullSystemInstruction(voiceOption, strictLang))
         }
+        val primaryCfg = fastConfigFor(ThinkingLevel.LOW)
+        val liteCfg = fastConfigFor(ThinkingLevel.MINIMAL)
+
         val baseModels = listOf(
             NamedGenerativeModel(
                 modelId = PRIMARY_TEXT_MODEL,
                 displayName = "Gemini 3.8 Flash",
                 model = Firebase.ai.generativeModel(
                     modelName = PRIMARY_TEXT_MODEL,
+                    generationConfig = primaryCfg,
                     systemInstruction = instruction
                 )
             ),
@@ -135,6 +174,7 @@ class GeminiAiService(
                 displayName = "Gemini 3.5 Flash-Lite",
                 model = Firebase.ai.generativeModel(
                     modelName = FALLBACK_TEXT_MODEL,
+                    generationConfig = liteCfg,
                     systemInstruction = instruction
                 )
             ),
@@ -143,33 +183,40 @@ class GeminiAiService(
                 displayName = "Gemini 4 Argon",
                 model = Firebase.ai.generativeModel(
                     modelName = PRO_TEXT_MODEL,
+                    generationConfig = primaryCfg,
                     systemInstruction = instruction
                 )
             )
         )
-        if (!enableSearchGrounding) return baseModels
-
-        val groundedModels = listOf(
-            NamedGenerativeModel(
-                modelId = PRIMARY_TEXT_MODEL,
-                displayName = "Gemini 3.8 Flash (Search)",
-                model = Firebase.ai.generativeModel(
-                    modelName = PRIMARY_TEXT_MODEL,
-                    systemInstruction = instruction,
-                    tools = listOf(Tool.googleSearch())
-                )
-            ),
-            NamedGenerativeModel(
-                modelId = FALLBACK_TEXT_MODEL,
-                displayName = "Gemini 3.5 Flash-Lite (Search)",
-                model = Firebase.ai.generativeModel(
-                    modelName = FALLBACK_TEXT_MODEL,
-                    systemInstruction = instruction,
-                    tools = listOf(Tool.googleSearch())
+        val resolved = if (!enableSearchGrounding) {
+            baseModels
+        } else {
+            val groundedModels = listOf(
+                NamedGenerativeModel(
+                    modelId = PRIMARY_TEXT_MODEL,
+                    displayName = "Gemini 3.8 Flash (Search)",
+                    model = Firebase.ai.generativeModel(
+                        modelName = PRIMARY_TEXT_MODEL,
+                        generationConfig = primaryCfg,
+                        systemInstruction = instruction,
+                        tools = listOf(Tool.googleSearch())
+                    )
+                ),
+                NamedGenerativeModel(
+                    modelId = FALLBACK_TEXT_MODEL,
+                    displayName = "Gemini 3.5 Flash-Lite (Search)",
+                    model = Firebase.ai.generativeModel(
+                        modelName = FALLBACK_TEXT_MODEL,
+                        generationConfig = liteCfg,
+                        systemInstruction = instruction,
+                        tools = listOf(Tool.googleSearch())
+                    )
                 )
             )
-        )
-        return groundedModels + baseModels
+            groundedModels + baseModels
+        }
+        cachedTextModels[cacheKey] = resolved
+        return resolved
     }
 
     /**
@@ -256,15 +303,12 @@ class GeminiAiService(
             val langStr = obj.optString("language", "")
             val engPrompt = obj.optString("english_image_prompt", "").trim()
 
-            val resolvedLang = if (selectedLanguage != AppLanguage.AUTO) {
+            val resolvedLang = if (selectedLanguage == AppLanguage.HINDI || selectedLanguage == AppLanguage.URDU) {
                 selectedLanguage
             } else {
                 when (langStr.lowercase()) {
-                    "hi" -> AppLanguage.HINDI
                     "ur" -> AppLanguage.URDU
-                    "ar" -> AppLanguage.ARABIC
-                    "en" -> AppLanguage.ENGLISH
-                    else -> fastResult.detectedLanguage
+                    else -> if (fastResult.detectedLanguage == AppLanguage.URDU) AppLanguage.URDU else AppLanguage.HINDI
                 }
             }
 
@@ -624,6 +668,316 @@ class GeminiAiService(
                 succeeded = true
             }
         }
+    }
+
+    /**
+     * Real-time multimodal camera frame + voice question analyzer with instant Google Search grounding.
+     * Speaks and responds strictly in Hindi or Urdu (never English).
+     */
+    suspend fun analyzeLiveCameraFrame(
+        frameBitmap: Bitmap,
+        spokenQuestion: String?,
+        lastDetectedLabel: String?,
+        lastSpokenSummary: String?,
+        targetLanguage: AppLanguage = AppLanguage.HINDI,
+        voiceOption: AiVoiceOption = AiVoiceOption.DEFAULT_VOICE,
+        enableSearchGrounding: Boolean = true
+    ): Result<LiveVisionResult> = withContext(Dispatchers.IO) {
+        val compactFrame = downscaleLiveFrame(frameBitmap, maxDimensionPx = 512)
+        val cleanQuestion = spokenQuestion?.trim()?.takeIf { it.isNotBlank() }
+        val resolvedLang = MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+            text = cleanQuestion.orEmpty(),
+            selectedSpeechLanguage = targetLanguage,
+            currentLockedLanguage = targetLanguage
+        )
+        val languageDirective = if (resolvedLang == AppLanguage.URDU) {
+            "strictly Urdu (اردو in Urdu script). NEVER use English sentences"
+        } else {
+            "strictly Hindi (हिन्दी in Devanagari script). NEVER use English sentences"
+        }
+
+        val liveSystemInstruction = """
+            You are Neon Live Vision, a real-time camera and voice AI assistant created by ${CreatorIdentityConfig.CREATOR_NAME}.
+            ${voiceOption.stylePrompt}
+            CRITICAL LANGUAGE LOCK: Respond $languageDirective. NEVER speak or write in English! Even if the user asks in English, always reply immediately in Hindi or Urdu.
+            Keep every reply conversational, clear, and concise (1 to 2 spoken sentences max, under 38 words) with NO markdown symbols or bullet lists so text-to-speech starts instantly without stuttering.
+            Use Google Search immediately over the internet whenever helpful for instant factual answers (brands, specs, nutrition, landmarks, prices, or general questions).
+        """.trimIndent()
+
+        val livePrompt = if (cleanQuestion != null) {
+            """
+            The user is looking through their live camera and just asked: "$cleanQuestion"
+            Previously detected object: "${lastDetectedLabel.orEmpty().ifBlank { "None yet" }}"
+            Examine the current camera frame, use Google Search for instant verified facts, and answer right now in $languageDirective.
+
+            Respond strictly in these two plain lines:
+            OBJECT: <2-4 word name in Hindi/Urdu of primary visible item>
+            REPLY: <instant, natural 1-2 sentence spoken answer strictly in Hindi/Urdu>
+            """.trimIndent()
+        } else {
+            """
+            Inspect this live camera frame right now.
+            Previous object: "${lastDetectedLabel.orEmpty().ifBlank { "None yet" }}"
+            Previous summary: "${lastSpokenSummary.orEmpty().take(100)}"
+            Identify the main object visible in front of the camera right now (for example apple, watch, phone, laptop, bottle, cup, person) and give an instant, helpful spoken description with Google Search facts if helpful, strictly in $languageDirective. If the main object is virtually the same as previous, set OBJECT: SAME.
+
+            Respond strictly in these two plain lines:
+            OBJECT: <2-4 word label in Hindi/Urdu, or SAME if unchanged>
+            REPLY: <instant, lively 1-2 sentence spoken description strictly in Hindi/Urdu>
+            """.trimIndent()
+        }
+
+        val savedKey = apiKeyStore.loadSync().geminiApiKey
+        if (ApiKeyPreferencesStore.isLikelyValidGeminiKey(savedKey)) {
+            val restResult = generateLiveVisionViaSavedKey(
+                apiKey = savedKey,
+                systemInstruction = liveSystemInstruction,
+                prompt = livePrompt,
+                frameBitmap = compactFrame,
+                enableSearchGrounding = enableSearchGrounding
+            )
+            if (restResult.isSuccess) {
+                val (rawText, sources) = restResult.getOrThrow()
+                val parsed = LiveCameraThrottler.parseLiveVisionResponse(rawText, lastDetectedLabel)
+                return@withContext Result.success(
+                    LiveVisionResult(
+                        detectedLabel = parsed.detectedLabel,
+                        spokenText = parsed.spokenText,
+                        hasNewChange = cleanQuestion != null || parsed.hasNewChange,
+                        usedGoogleSearch = enableSearchGrounding || sources.isNotEmpty(),
+                        sources = sources
+                    )
+                )
+            }
+        }
+
+        val cacheKey = "${voiceOption.id}_${resolvedLang.name}_$enableSearchGrounding"
+        val liveModels = cachedLiveModels.getOrPut(cacheKey) {
+            val instructionContent = content { text(liveSystemInstruction) }
+            val primaryCfg = fastConfigFor(ThinkingLevel.LOW, maxTokens = 320)
+            val liteCfg = fastConfigFor(ThinkingLevel.MINIMAL, maxTokens = 320)
+            buildList {
+                if (enableSearchGrounding) {
+                    add(
+                        NamedGenerativeModel(
+                            modelId = PRIMARY_TEXT_MODEL,
+                            displayName = "Gemini 3.8 Flash Live Search",
+                            model = Firebase.ai.generativeModel(
+                                modelName = PRIMARY_TEXT_MODEL,
+                                generationConfig = primaryCfg,
+                                systemInstruction = instructionContent,
+                                tools = listOf(Tool.googleSearch())
+                            )
+                        )
+                    )
+                    add(
+                        NamedGenerativeModel(
+                            modelId = FALLBACK_TEXT_MODEL,
+                            displayName = "Gemini 3.5 Flash-Lite Live Search",
+                            model = Firebase.ai.generativeModel(
+                                modelName = FALLBACK_TEXT_MODEL,
+                                generationConfig = liteCfg,
+                                systemInstruction = instructionContent,
+                                tools = listOf(Tool.googleSearch())
+                            )
+                        )
+                    )
+                }
+                add(
+                    NamedGenerativeModel(
+                        modelId = FALLBACK_TEXT_MODEL,
+                        displayName = "Gemini 3.5 Flash-Lite Live",
+                        model = Firebase.ai.generativeModel(
+                            modelName = FALLBACK_TEXT_MODEL,
+                            generationConfig = liteCfg,
+                            systemInstruction = instructionContent
+                        )
+                    )
+                )
+            }
+        }
+
+        val requestContent = content("user") {
+            image(compactFrame)
+            text(livePrompt)
+        }
+
+        try {
+            val response = AiErrorHandler.executeWithRetryAndFallback(
+                models = liveModels,
+                modelLabel = { it.displayName },
+                config = AiErrorHandler.RetryConfig(
+                    maxAttemptsPerModel = 1,
+                    initialDelayMs = 250L,
+                    maxDelayMs = 900L,
+                    operationLabel = "live camera vision"
+                )
+            ) { named ->
+                withTimeout(9_500L) {
+                    named.model.generateContent(requestContent)
+                }
+            }
+
+            val rawText = response.text.orEmpty().trim()
+            if (rawText.isNotBlank()) {
+                val sources = response.candidates.firstOrNull()
+                    ?.groundingMetadata
+                    ?.groundingChunks
+                    ?.mapNotNull { chunk ->
+                        val uri = chunk.web?.uri?.trim().orEmpty()
+                        if (uri.isNotBlank()) {
+                            LiveVisionSource(
+                                title = chunk.web?.title?.trim().orEmpty().ifBlank { uri },
+                                uri = uri
+                            )
+                        } else null
+                    }
+                    ?.distinctBy { it.uri }
+                    ?.take(3)
+                    .orEmpty()
+
+                val parsed = LiveCameraThrottler.parseLiveVisionResponse(rawText, lastDetectedLabel)
+                return@withContext Result.success(
+                    LiveVisionResult(
+                        detectedLabel = parsed.detectedLabel,
+                        spokenText = parsed.spokenText,
+                        hasNewChange = cleanQuestion != null || parsed.hasNewChange,
+                        usedGoogleSearch = sources.isNotEmpty() || enableSearchGrounding,
+                        sources = sources
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Live camera cloud analysis unavailable: ${e.message}")
+        }
+
+        if (cleanQuestion != null) {
+            val creatorAnswer = CreatorIdentityConfig.matchDirectCreatorResponse(cleanQuestion, resolvedLang)
+            if (creatorAnswer != null) {
+                return@withContext Result.success(
+                    LiveVisionResult(
+                        detectedLabel = lastDetectedLabel ?: "नियॉन चैट",
+                        spokenText = creatorAnswer,
+                        hasNewChange = true,
+                        usedGoogleSearch = false
+                    )
+                )
+            }
+        }
+
+        Result.failure(
+            IllegalStateException(
+                if (resolvedLang == AppLanguage.URDU) {
+                    "ابھی لائیو اے آئی سروس سے رابطہ نہیں ہو سکا۔"
+                } else {
+                    "अभी लाइव एआई सेवा से संपर्क नहीं हो सका।"
+                }
+            )
+        )
+    }
+
+    private fun downscaleLiveFrame(bitmap: Bitmap, maxDimensionPx: Int): Bitmap {
+        val maxSide = max(bitmap.width, bitmap.height).coerceAtLeast(1)
+        if (maxSide <= maxDimensionPx) return bitmap
+        val ratio = bitmap.width.toFloat() / bitmap.height.toFloat()
+        val w = if (ratio >= 1f) maxDimensionPx else (maxDimensionPx * ratio).toInt().coerceAtLeast(1)
+        val h = if (ratio >= 1f) (maxDimensionPx / ratio).toInt().coerceAtLeast(1) else maxDimensionPx
+        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+    }
+
+    private suspend fun generateLiveVisionViaSavedKey(
+        apiKey: String,
+        systemInstruction: String,
+        prompt: String,
+        frameBitmap: Bitmap,
+        enableSearchGrounding: Boolean
+    ): Result<Pair<String, List<LiveVisionSource>>> = withContext(Dispatchers.IO) {
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val b64 = bitmapToBase64Jpeg(frameBitmap)
+        var lastError: Throwable? = null
+
+        for (modelId in REST_TEXT_MODELS.take(2)) {
+            var useSearch = enableSearchGrounding
+            for (attempt in 0 until 2) {
+                try {
+                    val partsArray = JSONArray().apply {
+                        put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject().put("mime_type", "image/jpeg").put("data", b64)
+                            )
+                        )
+                        put(JSONObject().put("text", prompt))
+                    }
+                    val bodyJson = JSONObject().apply {
+                        put(
+                            "system_instruction",
+                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+                        )
+                        if (useSearch) {
+                            put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                        }
+                        put(
+                            "contents",
+                            JSONArray().put(
+                                JSONObject().put("role", "user").put("parts", partsArray)
+                            )
+                        )
+                    }
+                    val request = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")
+                        .header("x-goog-api-key", apiKey)
+                        .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                        .build()
+
+                    restClient.newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val msg = parseRestErrorMessage(raw, response.code)
+                            if (useSearch && response.code == 400 &&
+                                (msg.contains("tool", true) || msg.contains("google_search", true))
+                            ) {
+                                useSearch = false
+                                continue
+                            }
+                            lastError = IllegalStateException("Live REST HTTP ${response.code}: $msg")
+                            break
+                        }
+                        val firstCandidate = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
+                        val textParts = firstCandidate?.optJSONObject("content")?.optJSONArray("parts")
+                        val sb = StringBuilder()
+                        if (textParts != null) {
+                            for (i in 0 until textParts.length()) {
+                                sb.append(textParts.optJSONObject(i)?.optString("text").orEmpty())
+                            }
+                        }
+                        val sources = mutableListOf<LiveVisionSource>()
+                        val chunks = firstCandidate?.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
+                        if (chunks != null) {
+                            for (i in 0 until chunks.length()) {
+                                val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                                val uri = web.optString("uri").trim()
+                                if (uri.isNotBlank() && sources.none { it.uri == uri }) {
+                                    sources.add(LiveVisionSource(web.optString("title").trim().ifBlank { uri }, uri))
+                                }
+                            }
+                        }
+                        val answer = sb.toString().trim()
+                        if (answer.isNotEmpty()) {
+                            return@withContext Result.success(answer to sources.take(3))
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    break
+                }
+            }
+        }
+        Result.failure(lastError ?: IllegalStateException("Live vision REST unavailable"))
     }
 
     private data class EnrichedPhotoPlan(
@@ -1754,50 +2108,42 @@ class GeminiAiService(
             wikiSummary = RealPhotoSearchService.fetchWikipediaSummary(queryTopic)
         }
 
+        val strictLang = MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(targetLanguage)
         val responseText = when {
             wikiSummary != null -> {
-                buildString {
-                    append(wikiSummary.first)
-                    if (enableSearchGrounding && wikiSummary.second.isNotBlank()) {
-                        append("\n\nSources:\n• Wikipedia — ").append(wikiSummary.second)
-                    }
+                val url = wikiSummary.second
+                when (strictLang) {
+                    AppLanguage.URDU ->
+                        "آپ کے سوال کے بارے میں اہم معلومات دستیاب ہیں۔" +
+                            if (enableSearchGrounding && url.isNotBlank()) "\n\nذرائع:\n• Wikipedia — $url" else ""
+                    else ->
+                        "आपके सवाल के बारे में जानकारी उपलब्ध है।" +
+                            if (enableSearchGrounding && url.isNotBlank()) "\n\nस्रोत:\n• Wikipedia — $url" else ""
                 }
             }
             hasMediaAttachment -> {
-                when (targetLanguage) {
+                when (strictLang) {
                     AppLanguage.URDU ->
-                        "آپ کے منسلک میڈیا کا معائنہ کیا گیا ہے۔ بنیادی بصری اور صوتی خصوصیات واضح ہیں۔ مزید گہرے کلاؤڈ تجزیے کے لیے ترتیبات میں اپنی Gemini API کی شامل کر سکتے ہیں۔"
-                    AppLanguage.HINDI ->
-                        "आपके संलग्न मीडिया का विश्लेषण किया गया है। मुख्य दृश्य और ऑडियो विवरण स्पष्ट हैं। अधिक विस्तृत क्लाउड विश्लेषण के लिए सेटिंग्स में अपनी Gemini API कुंजी जोड़ सकते हैं।"
-                    AppLanguage.ARABIC ->
-                        "تم فحص الوسائط المرفقة بنجاح. التفاصيل المرئية واضحة ومميزة. لمزيد من التحليل المتقدم، يمكنك إضافة مفتاح Gemini API في الإعدادات."
+                        "آپ کے منسلک میڈیا کا معائنہ کیا گیا ہے۔ بنیادی بصری اور صوتی خصوصیات واضح ہیں۔"
                     else ->
-                        "Your attached media has been analyzed. The visual composition, lighting, and subjects are clearly resolved. For advanced multimodal reasoning, you can add your personal Gemini API key in Settings -> Chat Settings -> API Keys."
+                        "आपके संलग्न मीडिया का विश्लेषण किया गया है। मुख्य दृश्य और ऑडियो विवरण स्पष्ट हैं।"
                 }
             }
             lower.contains("hello") || lower.contains("hi") || lower.contains("hey") ||
-                lower.contains("salam") || lower.contains("namaste") || lower.contains("marhaba") -> {
-                when (targetLanguage) {
+                lower.contains("how are you") || lower.contains("salam") || lower.contains("namaste") -> {
+                when (strictLang) {
                     AppLanguage.URDU ->
-                        "سلام! میں Neon Chat AI ہوں۔ میں گفتگو، سوالات کے جوابات، دنیا کے مقامات کی تصاویر بنانے (مثلاً 'Dubai photo create') اور ویڈیوز کے اسٹوری بورڈ تیار کرنے میں آپ کی مدد کے لیے حاضر ہوں۔ میں آپ کی کیا مدد کروں؟"
-                    AppLanguage.HINDI ->
-                        "नमस्ते! मैं Neon Chat AI हूँ। मैं आपके सवालों के जवाब देने, सुंदर तस्वीरें बनाने (जैसे 'Dubai photo create') और वीडियो स्टोरीबोर्ड तैयार करने के लिए तैयार हूँ। आज मैं आपकी क्या सहायता करूँ?"
-                    AppLanguage.ARABIC ->
-                        "مرحباً بك! أنا Neon Chat AI، مساعدك الذكي للإجابة عن الأسئلة، وتوليد صور عالية الدقة (مثل 'Dubai photo create')، وتصميم لوحات قصص الفيديو. كيف يمكنني مساعدتك اليوم؟"
+                        "سلام! میں بالکل ٹھیک ہوں اور آپ کی مدد کے لیے حاضر ہوں۔ بتائیے آج آپ کیا پوچھنا چاہتے ہیں؟"
                     else ->
-                        "Hello! I am Neon Chat AI, your creative assistant for conversation, real-world knowledge, high-resolution photo generation, and cinematic video storyboards. How can I help you today?"
+                        "नमस्ते! मैं बिल्कुल ठीक हूँ और आपकी मदद के लिए तैयार हूँ। बताइए आज आप क्या पूछना चाहते हैं?"
                 }
             }
             else -> {
-                when (targetLanguage) {
+                when (strictLang) {
                     AppLanguage.URDU ->
-                        "آپ کی درخواست موصول ہوئی: \"$trimmed\"۔ میں Neon Chat ہوں، آپ کی مدد کے لیے ہمیشہ حاضر ہوں۔ آپ مجھ سے حقیقت پسندانہ تصاویر بنانے (مثلاً 'Dubai photo create')، دنیا کے بارے میں سوالات پوچھنے یا ویڈیو اسٹوری بورڈ بنانے کے لیے کہہ سکتے ہیں!"
-                    AppLanguage.HINDI ->
-                        "आपका अनुरोध मिला: \"$trimmed\"। मैं Neon Chat हूँ और आपकी सहायता के लिए तैयार हूँ। आप मुझसे किसी भी स्थान की तस्वीर बनाने (जैसे 'Dubai photo create'), सवाल पूछने या वीडियो स्टोरीबोर्ड बनाने کے لیے कह सकते हैं!"
-                    AppLanguage.ARABIC ->
-                        "وصلني طلبك: \"$trimmed\". أنا Neon Chat ومستعد لمساعدتك دائماً. يمكنك أن تطلب مني إنشاء صور واقعية لأي مكان (مثل 'Dubai photo create') أو طرح أسئلة أو تصميم فيديو!"
+                        "آپ کی بات موصول ہوئی: \"$trimmed\"۔ میں نیون چیٹ ہوں اور صرف اردو اور ہندی میں آپ کی مدد کے لیے حاضر ہوں۔ براہ کرم اپنا سوال پوچھیں!"
                     else ->
-                        "Here is what you need regarding: \"$trimmed\". Neon Chat is active and ready to assist you. You can ask me to generate realistic photographs (such as 'Dubai photo create'), explain topics, or design cinematic video storyboards!"
+                        "आपका संदेश मिला: \"$trimmed\"। मैं नियॉन चैट हूँ और आपकी सहायता के लिए तैयार हूँ। कृपया अपना सवाल पूछें!"
                 }
             }
         }
@@ -1807,111 +2153,38 @@ class GeminiAiService(
 
     private fun buildLocalVideoStoryboard(prompt: String, lang: AppLanguage): String {
         val cleanSubject = MultilingualVoiceIntentAnalyzer.extractCleanVisualSubject(prompt).ifBlank { prompt.trim() }
-        return when (lang) {
+        val strictLang = MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(lang)
+        return when (strictLang) {
             AppLanguage.URDU -> """
                 🎬 **ویڈیو پروڈکشن اسٹوری بورڈ: $cleanSubject**
 
                 براہ راست MP4 رینڈرنگ کے بجائے، ہم نے آپ کے لیے مکمل سنیماٹک اسٹوری بورڈ اور اوپننگ کی فریم تیار کیا ہے:
 
-                **منظر 1 (0:00 - 0:03) — شروعاتی منظر (Establishing Shot):**
+                **منظر 1 (0:00 - 0:03) — شروعاتی منظر:**
                 • کیمرہ: وائیڈ اینگل سے آہستہ زوم ان
                 • روشنی: ڈرامائی نیین اور سنہری روشنی
                 • تفصیل: $cleanSubject کا شاندار تعارف
                 • آڈیو: دھیمی سنسنی خیز موسیقی
 
-                **منظر 2 (0:03 - 0:06) — متحرک حرکت (Dynamic Pan):**
+                **منظر 2 (0:03 - 0:06) — متحرک حرکت:**
                 • کیمرہ: پیننگ اور ٹریکنگ شاٹ
-                • روشنی: گہرے شیڈوز اور چمکتے ہوئے رنگ
                 • تفصیل: مرکزی موضوع اور اردگرد کا تفصیلی منظر
-                • آڈیو: موسیقی کی رفتار میں اضافہ
-
-                **منظر 3 (0:06 - 0:09) — عروج (Climactic Motion):**
-                • کیمرہ: تیز موشن اور قریبی زاویہ
-                • تفصیل: منظر کا سب سے خوبصورت لمحہ اور مکمل فوکس
-                • آڈیو: پرجوش بی جی ایم
-
-                **منظر 4 (0:09 - 0:12) — اختتامی سست حرکت (Outro):**
-                • کیمرہ: سست حرکت کے ساتھ وائیڈ اینگل پل آؤٹ
-                • تفصیل: سینیمیٹک فیڈ ٹو بلیک
             """.trimIndent()
 
-            AppLanguage.HINDI -> """
+            else -> """
                 🎬 **वीडियो प्रोडक्शन स्टोरीबोर्ड: $cleanSubject**
 
                 डायरेक्ट MP4 रेंडरिंग के बजाय, आपके लिए पूरा सिनेमैटिक स्टोरीबोर्ड और ओपनिंग की-फ्रेम तैयार किया गया है:
 
-                **दृश्य 1 (0:00 - 0:03) — स्थापना शॉट (Establishing Shot):**
+                **दृश्य 1 (0:00 - 0:03) — स्थापना शॉट:**
                 • कैमरा: वाइड-एंगल से धीरे-धीरे ज़ूम इन
                 • लाइटिंग: सिनेमैटिक नियॉन और गोल्डन लाइट
                 • विवरण: $cleanSubject का शानदार परिचय
-                • ऑडियो: परिवेशीय रोमांचक पृष्ठभूमि संगीत
+                • ऑडियो: परिवेशीय पृष्ठभूमि संगीत
 
-                **दृश्य 2 (0:03 - 0:06) — गतिशील गति (Dynamic Pan):**
+                **दृश्य 2 (0:03 - 0:06) — गतिशील गति:**
                 • कैमरा: ट्रैकिंग और स्मूथ पैनिंग
                 • विवरण: मुख्य विषय और परिवेश का स्पष्ट फोकस
-                • ऑडियो: गति में वृद्धि
-
-                **दृश्य 3 (0:06 - 0:09) — चरमोत्कर्ष (Climax Action):**
-                • कैमरा: क्लोज-अप और फोकल डेप्थ
-                • विवरण: दृश्य का सबसे प्रभावशाली क्षण
-                • ऑडियो: सशक्त और जोशीला संगीत
-
-                **दृश्य 4 (0:09 - 0:12) — समापन (Cinematic Outro):**
-                • कैमरा: स्लो मोशन पुल-आउट
-                • विवरण: परिदृश्य का भव्य समापन
-            """.trimIndent()
-
-            AppLanguage.ARABIC -> """
-                🎬 **لوحة قصة إنتاج الفيديو: $cleanSubject**
-
-                تم إعداد لوحة قصة سينمائية متكاملة ومعاينة الإطار الافتتاحي أدناه:
-
-                **المشهد 1 (0:00 - 0:03) — لقطة تأسيسية عريضة:**
-                • الكاميرا: زاوية واسعة مع تقريب سينمائي بطيء
-                • الإضاءة: إضاءة ذهبية ونيونية مبهرة
-                • التفاصيل: مدخل بصري مذهل لـ $cleanSubject
-                • الصوت: موسيقى تصويرية محيطية هادئة
-
-                **المشهد 2 (0:03 - 0:06) — حركة تتبعية:**
-                • الكاميرا: حركة تتبع سلسة وزوايا ديناميكية
-                • التفاصيل: تفاصيل متقنة مع عمق بصري رائع
-                • الصوت: تصاعد النغمات الإيقاعية
-
-                **المشهد 3 (0:06 - 0:09) — الذروة:**
-                • الكاميرا: لقطة قريبة غنية بالتفاصيل
-                • التفاصيل: اللحظة الأكثر إبهاراً وجمالاً في المشهد
-                • الصوت: ذروة موسيقية حماسية
-
-                **المشهد 4 (0:09 - 0:12) — الختام:**
-                • الكاميرا: ابتعاد بطيء وانتقال سينمائي ناعم
-            """.trimIndent()
-
-            else -> """
-                🎬 **AI Video Production Storyboard: $cleanSubject**
-
-                Here is your comprehensive multi-scene cinematic production storyboard along with the opening visual keyframe rendered below:
-
-                **Scene 1 (0:00 - 0:03) — Establishing Wide Shot:**
-                • Camera: Ultra-wide drone push-in with gentle tilt
-                • Lighting: Golden hour atmospheric glow with crisp specular highlights
-                • Visual Action: Grand panoramic reveal of $cleanSubject
-                • Audio: Subtle low-frequency ambient synth rise
-
-                **Scene 2 (0:03 - 0:06) — Dynamic Medium Tracking:**
-                • Camera: Smooth Steadicam dolly tracking alongside the subject
-                • Lighting: High-contrast directional lighting with vibrant neon rim lights
-                • Visual Action: Architectural details and motion flow across the frame
-                • Audio: Rhythm picks up with modern electronic cinematic percussion
-
-                **Scene 3 (0:06 - 0:09) — Climax & Focal Depth:**
-                • Camera: Tight 85mm lens with shallow depth of field, rapid parallax shift
-                • Visual Action: Peak visual drama and intricate motion highlights
-                • Audio: Dynamic orchestral swell and impactful drop
-
-                **Scene 4 (0:09 - 0:12) — Cinematic Outro:**
-                • Camera: Slow crane jib pull-up revealing the full composition
-                • Lighting: Sunset silhouette fade with lingering atmospheric dust particles
-                • Audio: Resonant warm chord decay to silence
             """.trimIndent()
         }
     }

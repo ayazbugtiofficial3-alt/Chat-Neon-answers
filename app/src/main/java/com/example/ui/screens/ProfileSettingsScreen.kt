@@ -603,7 +603,7 @@ fun ProfileSettingsScreen(
                                     color = palette.textPrimary
                                 )
                                 Text(
-                                    text = "Supports English, Hindi, Urdu, and Arabic",
+                                    text = "Strictly Hindi & Urdu (No English)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textSecondary
                                 )
@@ -617,7 +617,7 @@ fun ProfileSettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            AppLanguage.entries.forEach { lang ->
+                            listOf(AppLanguage.HINDI, AppLanguage.URDU, AppLanguage.AUTO).forEach { lang ->
                                 val isSelected = selectedLanguage == lang
                                 val chipBg = if (isSelected) {
                                     mainActionColor.containerColor
@@ -655,7 +655,7 @@ fun ProfileSettingsScreen(
                                             Spacer(modifier = Modifier.width(5.dp))
                                         }
                                         Text(
-                                            text = if (lang == AppLanguage.AUTO) "Auto Detect" else "${lang.displayLabel} (${lang.nativeLabel})",
+                                            text = if (lang == AppLanguage.AUTO) "Auto (Hindi / Urdu)" else "${lang.displayLabel} (${lang.nativeLabel})",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = chipText
                                         )

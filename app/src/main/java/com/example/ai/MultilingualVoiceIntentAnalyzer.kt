@@ -6,16 +6,36 @@ enum class AppLanguage(
     val bcp47Tag: String?,
     val instructionName: String
 ) {
-    AUTO("Auto", "Auto", null, "the exact same language and script as the user's message"),
-    ENGLISH("English", "English", "en-US", "English"),
+    AUTO(
+        "Auto (Hindi / Urdu)",
+        "Auto (हिन्दी / اردو)",
+        "hi-IN",
+        "strictly Hindi (हिन्दी in Devanagari script) or Urdu (اردو in Urdu script). NEVER reply in English even if the user writes in English"
+    ),
+    ENGLISH(
+        "Hindi (Default)",
+        "हिन्दी",
+        "hi-IN",
+        "Hindi strictly in Devanagari script (हिन्दी). NEVER write or speak in English"
+    ),
     HINDI(
         "Hindi",
         "हिन्दी",
         "hi-IN",
-        "Hindi strictly in Devanagari script (हिन्दी). Keep the entire response in natural spoken Hindi and do NOT switch into English sentences mid-response or on follow-up replies"
+        "Hindi strictly in Devanagari script (हिन्दी). Keep the entire response in natural spoken Hindi and NEVER switch into English"
     ),
-    URDU("Urdu", "اردو", "ur-PK", "Urdu (Perso-Arabic Urdu script)"),
-    ARABIC("Arabic", "العربية", "ar-SA", "Arabic (Arabic script)")
+    URDU(
+        "Urdu",
+        "اردو",
+        "ur-PK",
+        "Urdu strictly in Perso-Arabic Urdu script (اردو). Keep the entire response in natural spoken Urdu and NEVER switch into English"
+    ),
+    ARABIC(
+        "Urdu",
+        "اردو",
+        "ur-PK",
+        "Urdu strictly in Perso-Arabic Urdu script (اردو). NEVER reply in English"
+    )
 }
 
 enum class VoiceIntentType {
@@ -32,8 +52,8 @@ data class VoiceIntentResult(
 )
 
 /**
- * Deterministic multilingual language & intent analyzer for English, Hindi, Urdu, and Arabic,
- * paired with Gemini semantic classification for colloquial spoken commands.
+ * Deterministic multilingual language & intent analyzer locked strictly to Hindi & Urdu
+ * output (never English) across chat and live camera vision.
  */
 object MultilingualVoiceIntentAnalyzer {
 
@@ -95,16 +115,15 @@ object MultilingualVoiceIntentAnalyzer {
         "hindi", "kya", "kaise", "kyun", "samjhao", "batao", "bataiye", "bataye", "banao",
         "tasveer", "mujhe", "ek", "aur", "hai", "hain", "hoon", "mein", "karo", "bolo",
         "kaisa", "kaisi", "kaha", "kahan", "kab", "kaun", "aap", "tum", "mera", "meri",
-        "mere", "hum", "chahiye", "samajh", "accha", "theek", "acha", "namaste", "shukriya"
+        "mere", "hum", "chahiye", "samajh", "accha", "theek", "acha", "namaste", "kisne"
     )
 
     private val romanUrduMarkers = setOf(
-        "kya", "kaisay", "kyun", "samjhao", "batao", "banao", "tasveer", "mujhe",
-        "aik", "shukriya", "assalam", "khuda"
+        "urdu", "kaisay", "aik", "shukriya", "assalam", "assalamualaikum", "khuda", "janab", "walikum"
     )
 
     private val greetingsList = listOf(
-        "hello", "hi", "hey", "good morning", "good evening",
+        "hello", "hi", "hey", "how are you", "good morning", "good evening",
         "नमस्ते", "प्रणाम", "हेलो", "नमस्कार", "namaste",
         "السلام علیکم", "سلام", "ہیلو", "آداب", "assalamualaikum", "salam",
         "مرحبا", "أهلا", "اهلا", "السلام عليكم", "صباح الخير", "مساء الخير", "marhaba"
@@ -117,88 +136,88 @@ object MultilingualVoiceIntentAnalyzer {
         "हिन्दी में", "हिंदी में", "हिन्दी बोलो", "हिंदी बोलो", "हिंदी में बात", "हिन्दी में बात"
     )
 
-    private val explicitEnglishRequestPhrases = listOf(
-        "in english", "speak english", "speak in english", "talk in english", "switch to english",
-        "reply in english", "answer in english", "explain in english", "english mein", "english me",
-        "english only", "अंग्रेजी में", "इंग्लिश में"
-    )
-
     private val explicitUrduRequestPhrases = listOf(
-        "in urdu", "speak urdu", "speak in urdu", "reply in urdu", "answer in urdu",
-        "explain in urdu", "urdu mein", "urdu me", "اردو میں"
+        "in urdu", "speak urdu", "speak in urdu", "talk in urdu", "chat in urdu",
+        "reply in urdu", "answer in urdu", "explain in urdu", "urdu mein", "urdu me",
+        "urdu mai", "urdu main", "urdu only", "use urdu", "اردو میں", "اردو بولیں"
     )
 
-    private val explicitArabicRequestPhrases = listOf(
-        "in arabic", "speak arabic", "speak in arabic", "reply in arabic", "answer in arabic",
-        "explain in arabic", "arabic mein", "بالعربية", "بالعربي"
-    )
+    fun sanitizeAllowedLanguage(lang: AppLanguage?): AppLanguage {
+        return when (lang) {
+            AppLanguage.URDU -> AppLanguage.URDU
+            AppLanguage.AUTO -> AppLanguage.AUTO
+            else -> AppLanguage.HINDI
+        }
+    }
 
     fun detectExplicitLanguageRequest(text: String): AppLanguage? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
         val lower = clean.lowercase()
         return when {
-            explicitHindiRequestPhrases.any { lower.contains(it) || clean.contains(it) } -> AppLanguage.HINDI
             explicitUrduRequestPhrases.any { lower.contains(it) || clean.contains(it) } -> AppLanguage.URDU
-            explicitArabicRequestPhrases.any { lower.contains(it) || clean.contains(it) } -> AppLanguage.ARABIC
-            explicitEnglishRequestPhrases.any { lower.contains(it) || clean.contains(it) } -> AppLanguage.ENGLISH
+            explicitHindiRequestPhrases.any { lower.contains(it) || clean.contains(it) } -> AppLanguage.HINDI
             else -> null
         }
     }
 
-    fun detectLanguage(text: String, userSelectedLanguage: AppLanguage = AppLanguage.AUTO): AppLanguage {
-        if (userSelectedLanguage != AppLanguage.AUTO) {
-            return userSelectedLanguage
+    /**
+     * Always resolves to Hindi or Urdu only (never English).
+     * Even English greetings/questions like "hi, how are you" resolve strictly to Hindi (or Urdu if selected/written in Urdu).
+     */
+    fun detectLanguage(text: String, userSelectedLanguage: AppLanguage = AppLanguage.HINDI): AppLanguage {
+        val allowedSelection = sanitizeAllowedLanguage(userSelectedLanguage)
+        if (allowedSelection == AppLanguage.HINDI || allowedSelection == AppLanguage.URDU) {
+            return allowedSelection
         }
         detectExplicitLanguageRequest(text)?.let { return it }
         if (devanagariRegex.containsMatchIn(text)) {
             return AppLanguage.HINDI
         }
-        if (arabicScriptRegex.containsMatchIn(text)) {
-            return if (urduSpecificRegex.containsMatchIn(text) ||
-                text.contains("کی") || text.contains("کے") || text.contains("ہیں") || text.contains("اور") || text.contains("بناؤ")
-            ) {
-                AppLanguage.URDU
-            } else {
-                AppLanguage.ARABIC
-            }
+        if (urduSpecificRegex.containsMatchIn(text) || arabicScriptRegex.containsMatchIn(text)) {
+            return AppLanguage.URDU
         }
         val lower = text.lowercase()
         val words = lower.split(Regex("[\\s,.;:!?\"']+")).filter { it.isNotBlank() }.toSet()
-        if (words.any { it in romanUrduMarkers } && (words.contains("aik") || words.contains("kaisay") || words.contains("assalam"))) {
+        if (words.any { it in romanUrduMarkers }) {
             return AppLanguage.URDU
         }
         if (words.any { it in romanHindiMarkers }) {
             return AppLanguage.HINDI
         }
-        return AppLanguage.ENGLISH
+        // Strictly Hindi/Urdu only: default any other input (including English text like "hi, how are you") to Hindi
+        return AppLanguage.HINDI
     }
 
     /**
-     * Resolves and locks the active response/TTS language across turns so speaking Hindi or
-     * requesting Hindi keeps replies strictly locked to Hindi (hi-IN) until the user changes
-     * language in Settings or explicitly asks to switch languages.
+     * Resolves and locks the active response/TTS language strictly between Hindi and Urdu
+     * (never switches into English).
      */
     fun resolveStickyConversationLanguage(
         text: String,
         selectedSpeechLanguage: AppLanguage,
         currentLockedLanguage: AppLanguage?
     ): AppLanguage {
-        if (selectedSpeechLanguage != AppLanguage.AUTO) {
-            return selectedSpeechLanguage
+        val allowedSelected = sanitizeAllowedLanguage(selectedSpeechLanguage)
+        if (allowedSelected == AppLanguage.HINDI || allowedSelected == AppLanguage.URDU) {
+            return allowedSelected
         }
         detectExplicitLanguageRequest(text)?.let { return it }
-        val turnDetected = detectLanguage(text, AppLanguage.AUTO)
-        if (turnDetected == AppLanguage.HINDI) {
-            return AppLanguage.HINDI
+        if (devanagariRegex.containsMatchIn(text)) return AppLanguage.HINDI
+        if (urduSpecificRegex.containsMatchIn(text) || arabicScriptRegex.containsMatchIn(text)) return AppLanguage.URDU
+
+        val lower = text.lowercase()
+        val words = lower.split(Regex("[\\s,.;:!?\"']+")).filter { it.isNotBlank() }.toSet()
+        if (words.any { it in romanUrduMarkers }) return AppLanguage.URDU
+        if (words.any { it in romanHindiMarkers }) return AppLanguage.HINDI
+
+        return when (currentLockedLanguage) {
+            AppLanguage.URDU -> AppLanguage.URDU
+            else -> AppLanguage.HINDI
         }
-        if (currentLockedLanguage == AppLanguage.HINDI) {
-            return AppLanguage.HINDI
-        }
-        return turnDetected
     }
 
-    fun analyzeFast(text: String, selectedLanguage: AppLanguage = AppLanguage.AUTO): VoiceIntentResult {
+    fun analyzeFast(text: String, selectedLanguage: AppLanguage = AppLanguage.HINDI): VoiceIntentResult {
         val clean = text.trim()
         val lower = clean.lowercase()
         val detectedLang = detectLanguage(clean, selectedLanguage)
@@ -228,7 +247,6 @@ object MultilingualVoiceIntentAnalyzer {
             )
         }
 
-        // Direct strong Arabic/Hindi/Urdu/English shorthand like "draw a dragon" or "ارسم قطة" or "फोटो बना"
         val strongVisualStarts = listOf(
             "draw ", "paint ", "sketch ", "generate an image", "create an image", "generate image", "create image",
             "create a photo", "generate a photo", "make a photo",
@@ -244,7 +262,7 @@ object MultilingualVoiceIntentAnalyzer {
             )
         }
 
-        val isShortGreeting = clean.length <= 32 && greetingsList.any { lower.contains(it.lowercase()) || clean.contains(it) }
+        val isShortGreeting = clean.length <= 36 && greetingsList.any { lower.contains(it.lowercase()) || clean.contains(it) }
         if (isShortGreeting) {
             return VoiceIntentResult(
                 intent = VoiceIntentType.GREETING,
@@ -258,10 +276,6 @@ object MultilingualVoiceIntentAnalyzer {
         )
     }
 
-    /**
-     * Checks whether this text contains visual clues worth running through Gemini's semantic classifier
-     * before dispatching as plain text chat.
-     */
     fun mightBeImplicitImageCommand(text: String): Boolean {
         val lower = text.lowercase()
         return imageCreationVerbs.any { lower.contains(it.lowercase()) || text.contains(it) } ||
@@ -269,10 +283,6 @@ object MultilingualVoiceIntentAnalyzer {
             videoTargetNouns.any { lower.contains(it.lowercase()) || text.contains(it) }
     }
 
-    /**
-     * Strips conversational command verbs and filler nouns (e.g. "Dubai photo create" -> "Dubai")
-     * so image generation & visual search focus strictly on the real subject.
-     */
     fun extractCleanVisualSubject(rawPrompt: String): String {
         val stopWords = setOf(
             "create", "generate", "make", "draw", "paint", "sketch", "render", "design", "show",

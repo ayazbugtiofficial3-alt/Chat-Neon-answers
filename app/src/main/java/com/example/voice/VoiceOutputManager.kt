@@ -4,9 +4,10 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -21,7 +22,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 private const val TAG = "VoiceOutputManager"
-private const val SPEECH_LOUDNESS_GAIN_MB = 950 // +9.5 dB boost for loud, crisp speech clarity
 
 sealed interface SpeechPlaybackState {
     data object Idle : SpeechPlaybackState
@@ -59,9 +59,8 @@ class VoiceOutputManager(context: Context) {
 
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var audioFocusRequest: AudioFocusRequest? = null
-    private var audioSessionId: Int = 0
-    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
@@ -73,14 +72,17 @@ class VoiceOutputManager(context: Context) {
     private var activeChunks: List<String> = emptyList()
     private var activeChunkIndex: Int = 0
     private var activeUtteranceKey: String = ""
+    private var activeGeneration: Long = 0L
     private var activeIsPreview: Boolean = false
     private var activeVoiceOption: AiVoiceOption = AiVoiceOption.DEFAULT_VOICE
-    private var activeLanguage: AppLanguage = AppLanguage.ENGLISH
+    private var activeLanguage: AppLanguage = AppLanguage.HINDI
+    private var appliedVoiceName: String? = null
+    private var appliedLocaleTag: String? = null
 
     // Preserved for instant Replay after completion or Stop
     private var lastMessageKey: String = ""
     private var lastRawText: String = ""
-    private var lastLanguageHint: AppLanguage = AppLanguage.AUTO
+    private var lastLanguageHint: AppLanguage = AppLanguage.HINDI
 
     // Pins the resolved Voice.name per (AiVoiceOption.id, languageCode) so chunks and consecutive
     // replies never alternate randomly between male and female voices from TTS HashSet order.
@@ -107,33 +109,21 @@ class VoiceOutputManager(context: Context) {
     )
 
     init {
-        initAudioEffects()
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 isTtsReady = true
                 configureTtsAudioAttributes()
-                tts?.language = Locale.US
+                val defaultHindi = Locale.forLanguageTag("hi-IN")
+                runCatching { tts?.language = defaultHindi }
+                appliedLocaleTag = defaultHindi.toLanguageTag()
                 tts?.setOnUtteranceProgressListener(progressListener)
-                pendingSpeakAction?.invoke()
-                pendingSpeakAction = null
+                mainHandler.post {
+                    pendingSpeakAction?.invoke()
+                    pendingSpeakAction = null
+                }
             } else {
                 Log.w(TAG, "TextToSpeech initialization returned status $status")
             }
-        }
-    }
-
-    private fun initAudioEffects() {
-        runCatching {
-            val sessionId = audioManager?.generateAudioSessionId() ?: AudioManager.ERROR
-            if (sessionId > 0 && sessionId != AudioManager.ERROR) {
-                audioSessionId = sessionId
-                loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
-                    setTargetGain(SPEECH_LOUDNESS_GAIN_MB)
-                    enabled = true
-                }
-            }
-        }.onFailure {
-            Log.d(TAG, "LoudnessEnhancer not supported on this device/emulator: ${it.message}")
         }
     }
 
@@ -185,63 +175,90 @@ class VoiceOutputManager(context: Context) {
     }
 
     private val progressListener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {}
+        override fun onStart(utteranceId: String?) {
+            val parts = utteranceId?.split("::") ?: return
+            if (parts.size != 3) return
+            val gen = parts[0].toLongOrNull() ?: return
+            val key = parts[1]
+            val startedIndex = parts[2].toIntOrNull() ?: return
+
+            mainHandler.post {
+                if (gen != activeGeneration || key != activeUtteranceKey) return@post
+                if (_playbackState.value !is SpeechPlaybackState.Speaking) return@post
+                activeChunkIndex = startedIndex
+                _playbackState.value = SpeechPlaybackState.Speaking(
+                    utteranceKey = activeUtteranceKey,
+                    isPreview = activeIsPreview,
+                    voiceOption = activeVoiceOption,
+                    language = activeLanguage,
+                    currentChunk = startedIndex,
+                    totalChunks = activeChunks.size
+                )
+            }
+        }
 
         override fun onDone(utteranceId: String?) {
             val parts = utteranceId?.split("::") ?: return
-            if (parts.size != 2) return
-            val key = parts[0]
-            val finishedIndex = parts[1].toIntOrNull() ?: return
+            if (parts.size != 3) return
+            val gen = parts[0].toLongOrNull() ?: return
+            val key = parts[1]
+            val finishedIndex = parts[2].toIntOrNull() ?: return
 
-            if (key != activeUtteranceKey) return
-            if (_playbackState.value !is SpeechPlaybackState.Speaking) return
+            mainHandler.post {
+                if (gen != activeGeneration || key != activeUtteranceKey) return@post
+                if (_playbackState.value !is SpeechPlaybackState.Speaking) return@post
 
-            val nextIndex = finishedIndex + 1
-            if (nextIndex < activeChunks.size) {
-                activeChunkIndex = nextIndex
-                speakCurrentChunk()
-            } else {
-                abandonSpeechAudioFocus()
-                val wasPreview = activeIsPreview
-                val finishedVoice = activeVoiceOption
-                val finishedLang = activeLanguage
-                activeChunks = emptyList()
-                activeChunkIndex = 0
-                activeUtteranceKey = ""
-                _playbackState.value = if (wasPreview) {
-                    SpeechPlaybackState.Idle
-                } else {
-                    SpeechPlaybackState.Completed(
-                        utteranceKey = key,
-                        voiceOption = finishedVoice,
-                        language = finishedLang
-                    )
+                if (finishedIndex >= activeChunks.lastIndex) {
+                    abandonSpeechAudioFocus()
+                    val wasPreview = activeIsPreview
+                    val finishedVoice = activeVoiceOption
+                    val finishedLang = activeLanguage
+                    activeChunks = emptyList()
+                    activeChunkIndex = 0
+                    activeUtteranceKey = ""
+                    _playbackState.value = if (wasPreview) {
+                        SpeechPlaybackState.Idle
+                    } else {
+                        SpeechPlaybackState.Completed(
+                            utteranceKey = key,
+                            voiceOption = finishedVoice,
+                            language = finishedLang
+                        )
+                    }
                 }
             }
         }
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
-            abandonSpeechAudioFocus()
-            _playbackState.value = SpeechPlaybackState.Idle
+            val gen = utteranceId?.substringBefore("::")?.toLongOrNull()
+            mainHandler.post {
+                if (gen != null && gen != activeGeneration) return@post
+                abandonSpeechAudioFocus()
+                _playbackState.value = SpeechPlaybackState.Idle
+            }
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
             Log.w(TAG, "TTS utterance error code=$errorCode for $utteranceId")
-            abandonSpeechAudioFocus()
-            _playbackState.value = SpeechPlaybackState.Idle
+            val gen = utteranceId?.substringBefore("::")?.toLongOrNull()
+            mainHandler.post {
+                if (gen != null && gen != activeGeneration) return@post
+                abandonSpeechAudioFocus()
+                _playbackState.value = SpeechPlaybackState.Idle
+            }
         }
     }
 
     fun previewVoice(
         voiceOption: AiVoiceOption,
-        language: AppLanguage = AppLanguage.ENGLISH
+        language: AppLanguage = AppLanguage.HINDI
     ) {
-        val previewLanguage = if (language == AppLanguage.HINDI) AppLanguage.HINDI else AppLanguage.ENGLISH
-        val sampleText = if (previewLanguage == AppLanguage.HINDI) {
-            voiceOption.hindiSamplePreviewText()
+        val previewLanguage = if (language == AppLanguage.URDU) AppLanguage.URDU else AppLanguage.HINDI
+        val sampleText = if (previewLanguage == AppLanguage.URDU) {
+            voiceOption.urduSamplePreviewText()
         } else {
-            voiceOption.samplePreviewText
+            voiceOption.hindiSamplePreviewText()
         }
         speakText(
             text = sampleText,
@@ -256,23 +273,48 @@ class VoiceOutputManager(context: Context) {
         messageId: String,
         rawText: String,
         voiceOption: AiVoiceOption,
-        languageHint: AppLanguage = AppLanguage.AUTO
+        languageHint: AppLanguage = AppLanguage.HINDI
     ) {
         val cleanText = stripMarkdownForSpeech(rawText)
         if (cleanText.isBlank()) return
         lastMessageKey = messageId
         lastRawText = cleanText
         lastLanguageHint = languageHint
-        val detectedLang = if (languageHint != AppLanguage.AUTO) {
-            languageHint
-        } else {
-            MultilingualVoiceIntentAnalyzer.detectLanguage(cleanText, AppLanguage.AUTO)
-        }
+        val resolvedLang = MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+            text = cleanText,
+            selectedSpeechLanguage = languageHint,
+            currentLockedLanguage = activeLanguage
+        )
         speakText(
             text = cleanText,
             utteranceKey = messageId,
             voiceOption = voiceOption,
-            language = detectedLang,
+            language = resolvedLang,
+            isPreview = false
+        )
+    }
+
+    /**
+     * Speaks real-time Live Camera descriptions and Google Search answers immediately
+     * using the locked voice & Hindi/Urdu language profile without overwriting the last chat replay message.
+     */
+    fun speakLiveCameraReply(
+        rawText: String,
+        voiceOption: AiVoiceOption,
+        languageHint: AppLanguage = AppLanguage.HINDI
+    ) {
+        val cleanText = stripMarkdownForSpeech(rawText)
+        if (cleanText.isBlank()) return
+        val resolvedLang = MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+            text = cleanText,
+            selectedSpeechLanguage = languageHint,
+            currentLockedLanguage = activeLanguage
+        )
+        speakText(
+            text = cleanText,
+            utteranceKey = "live_cam_${System.currentTimeMillis()}",
+            voiceOption = voiceOption,
+            language = resolvedLang,
             isPreview = false
         )
     }
@@ -301,18 +343,27 @@ class VoiceOutputManager(context: Context) {
         val chunks = splitIntoChunks(text)
         if (chunks.isEmpty()) return
 
+        val lockedLang = MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+            text = text,
+            selectedSpeechLanguage = language,
+            currentLockedLanguage = activeLanguage
+        )
+        val gen = ++activeGeneration
+        pendingSpeakAction = null
         tts?.stop()
         activeChunks = chunks
         activeChunkIndex = 0
         activeUtteranceKey = utteranceKey
         activeIsPreview = isPreview
         activeVoiceOption = voiceOption
-        activeLanguage = language
+        activeLanguage = lockedLang
 
         val action = {
-            requestSpeechAudioFocus()
-            applyVoiceProfile(voiceOption, language)
-            speakCurrentChunk()
+            if (gen == activeGeneration) {
+                requestSpeechAudioFocus()
+                applyVoiceProfile(voiceOption, lockedLang)
+                enqueueChunksFrom(startIndex = 0, generation = gen)
+            }
         }
 
         if (isTtsReady) {
@@ -323,44 +374,41 @@ class VoiceOutputManager(context: Context) {
                 utteranceKey = utteranceKey,
                 isPreview = isPreview,
                 voiceOption = voiceOption,
-                language = language,
+                language = lockedLang,
                 currentChunk = 0,
                 totalChunks = chunks.size
             )
         }
     }
 
-    private fun speakCurrentChunk() {
+    private fun enqueueChunksFrom(startIndex: Int, generation: Long) {
         val engine = tts ?: return
-        if (activeChunkIndex !in activeChunks.indices) {
+        if (startIndex !in activeChunks.indices) {
             abandonSpeechAudioFocus()
             _playbackState.value = SpeechPlaybackState.Idle
             return
         }
 
-        // Re-apply active voice & pitch before every chunk to guarantee language & profile lock
-        applyVoiceProfile(activeVoiceOption, activeLanguage)
-
+        activeChunkIndex = startIndex
         _playbackState.value = SpeechPlaybackState.Speaking(
             utteranceKey = activeUtteranceKey,
             isPreview = activeIsPreview,
             voiceOption = activeVoiceOption,
             language = activeLanguage,
-            currentChunk = activeChunkIndex,
+            currentChunk = startIndex,
             totalChunks = activeChunks.size
         )
 
-        val chunkText = activeChunks[activeChunkIndex]
-        val utteranceId = "${activeUtteranceKey}::$activeChunkIndex"
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
-            if (audioSessionId > 0) {
-                putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, audioSessionId)
-            }
         }
-        runCatching { loudnessEnhancer?.enabled = true }
-        engine.speak(chunkText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+
+        for (index in startIndex until activeChunks.size) {
+            val queueMode = if (index == startIndex) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val utteranceId = "$generation::${activeUtteranceKey}::$index"
+            engine.speak(activeChunks[index], queueMode, params, utteranceId)
+        }
     }
 
     /**
@@ -369,6 +417,7 @@ class VoiceOutputManager(context: Context) {
     fun pause() {
         val current = _playbackState.value
         if (current is SpeechPlaybackState.Speaking) {
+            activeGeneration++
             tts?.stop()
             abandonSpeechAudioFocus()
             _playbackState.value = SpeechPlaybackState.Paused(
@@ -391,10 +440,11 @@ class VoiceOutputManager(context: Context) {
             val targetVoice = voiceOverride ?: current.voiceOption
             activeVoiceOption = targetVoice
             activeLanguage = current.language
+            val gen = ++activeGeneration
             if (isTtsReady) {
                 requestSpeechAudioFocus()
                 applyVoiceProfile(targetVoice, current.language)
-                speakCurrentChunk()
+                enqueueChunksFrom(startIndex = activeChunkIndex.coerceIn(activeChunks.indices), generation = gen)
             }
         }
     }
@@ -414,6 +464,7 @@ class VoiceOutputManager(context: Context) {
     }
 
     fun stop() {
+        activeGeneration++
         pendingSpeakAction = null
         tts?.stop()
         abandonSpeechAudioFocus()
@@ -443,17 +494,16 @@ class VoiceOutputManager(context: Context) {
     }
 
     fun shutdown() {
+        activeGeneration++
         pendingSpeakAction = null
+        mainHandler.removeCallbacksAndMessages(null)
         tts?.stop()
         abandonSpeechAudioFocus()
-        runCatching {
-            loudnessEnhancer?.enabled = false
-            loudnessEnhancer?.release()
-        }
-        loudnessEnhancer = null
         runCatching { tts?.shutdown() }
         tts = null
         isTtsReady = false
+        appliedVoiceName = null
+        appliedLocaleTag = null
         _playbackState.value = SpeechPlaybackState.Idle
     }
 
@@ -461,13 +511,22 @@ class VoiceOutputManager(context: Context) {
         val engine = tts ?: return
         val resolvedLocale = resolveBestLocale(engine, language)
         val selection = selectBestSystemVoice(engine, option, resolvedLocale)
+        val desiredLocaleTag = resolvedLocale.toLanguageTag()
 
-        // Enforce strict locale first so Hindi (hi-IN) is never left in English mode
-        runCatching { engine.language = resolvedLocale }
+        // Avoid calling engine.language when setting a matching Voice object, and skip
+        // redundant assignments so Google TTS never resets its synthesis pipeline mid-speech.
         if (selection.voice != null &&
             selection.voice.locale.language.equals(resolvedLocale.language, ignoreCase = true)
         ) {
-            runCatching { engine.voice = selection.voice }
+            if (appliedVoiceName != selection.voice.name) {
+                runCatching { engine.voice = selection.voice }
+                appliedVoiceName = selection.voice.name
+                appliedLocaleTag = desiredLocaleTag
+            }
+        } else if (appliedLocaleTag != desiredLocaleTag || appliedVoiceName != null) {
+            runCatching { engine.language = resolvedLocale }
+            appliedVoiceName = null
+            appliedLocaleTag = desiredLocaleTag
         }
 
         val targetPitch = if (selection.matchedGenderDistinctly) {
@@ -480,25 +539,18 @@ class VoiceOutputManager(context: Context) {
     }
 
     private fun resolveBestLocale(engine: TextToSpeech, language: AppLanguage): Locale {
-        // Strict Hindi lock: never silently downgrade Hindi (hi-IN) back to Locale.US
-        if (language == AppLanguage.HINDI) {
-            val hindiIn = Locale.forLanguageTag("hi-IN")
-            val status = runCatching { engine.isLanguageAvailable(hindiIn) }
-                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-            if (status >= TextToSpeech.LANG_AVAILABLE) {
-                return hindiIn
-            }
-            val hiOnly = Locale("hi")
-            val hiOnlyStatus = runCatching { engine.isLanguageAvailable(hiOnly) }
-                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-            return if (hiOnlyStatus >= TextToSpeech.LANG_AVAILABLE) hiOnly else hindiIn
-        }
-
+        // Strict Hindi & Urdu lock: never fall back to English (Locale.US)
         val candidates: List<Locale> = when (language) {
-            AppLanguage.HINDI -> listOf(Locale.forLanguageTag("hi-IN"))
-            AppLanguage.URDU -> listOf(Locale("ur", "PK"), Locale("ur"), Locale.forLanguageTag("hi-IN"), Locale.US)
-            AppLanguage.ARABIC -> listOf(Locale("ar", "SA"), Locale("ar"), Locale.US)
-            AppLanguage.ENGLISH, AppLanguage.AUTO -> listOf(Locale.US, Locale.UK, Locale("en", "IN"))
+            AppLanguage.URDU, AppLanguage.ARABIC -> listOf(
+                Locale.forLanguageTag("ur-PK"),
+                Locale("ur"),
+                Locale.forLanguageTag("hi-IN"),
+                Locale("hi")
+            )
+            AppLanguage.HINDI, AppLanguage.ENGLISH, AppLanguage.AUTO -> listOf(
+                Locale.forLanguageTag("hi-IN"),
+                Locale("hi")
+            )
         }
 
         for (candidate in candidates) {
@@ -508,7 +560,7 @@ class VoiceOutputManager(context: Context) {
                 return candidate
             }
         }
-        return Locale.US
+        return Locale.forLanguageTag("hi-IN")
     }
 
     private fun selectBestSystemVoice(
@@ -566,10 +618,8 @@ class VoiceOutputManager(context: Context) {
     companion object {
         internal fun resolveTargetLocaleTag(language: AppLanguage): String {
             return when (language) {
-                AppLanguage.HINDI -> "hi-IN"
-                AppLanguage.URDU -> "ur-PK"
-                AppLanguage.ARABIC -> "ar-SA"
-                AppLanguage.ENGLISH, AppLanguage.AUTO -> "en-US"
+                AppLanguage.URDU, AppLanguage.ARABIC -> "ur-PK"
+                AppLanguage.HINDI, AppLanguage.ENGLISH, AppLanguage.AUTO -> "hi-IN"
             }
         }
 
@@ -712,7 +762,7 @@ class VoiceOutputManager(context: Context) {
             val chunks = mutableListOf<String>()
             val buffer = StringBuilder()
             for (sentence in sentences) {
-                if (buffer.isNotEmpty() && buffer.length + sentence.length > 240) {
+                if (buffer.isNotEmpty() && buffer.length + sentence.length > 420) {
                     chunks.add(buffer.toString().trim())
                     buffer.clear()
                 }

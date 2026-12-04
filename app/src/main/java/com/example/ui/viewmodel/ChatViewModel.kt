@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -9,8 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.AiErrorHandler
 import com.example.ai.AppLanguage
 import com.example.ai.GeminiAiService
+import com.example.ai.LiveVisionSource
 import com.example.ai.MusicGenerationService
 import com.example.ai.VoiceIntentType
+import com.example.ui.camera.LiveCameraThrottler
 import com.example.auth.AuthManager
 import com.example.auth.AuthState
 import com.example.auth.GoogleSignInCancelledException
@@ -46,6 +49,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +67,23 @@ sealed interface MusicGenUiState {
     data class Success(val track: GeneratedMusicTrack) : MusicGenUiState
     data class Error(val message: String, val isConfigError: Boolean = false) : MusicGenUiState
 }
+
+data class LiveCameraUiState(
+    val isActive: Boolean = false,
+    val isListening: Boolean = false,
+    val isAnalyzing: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val micEnabled: Boolean = true,
+    val useFrontCamera: Boolean = false,
+    val torchEnabled: Boolean = false,
+    val micRmsLevel: Float = 0f,
+    val detectedLabel: String = "स्कैन हो रहा है...",
+    val aiResponseText: String = "कैमरा किसी वस्तु की ओर रखें या हिंदी/उर्दू में सवाल पूछें।",
+    val lastUserTranscript: String = "",
+    val groundingSources: List<LiveVisionSource> = emptyList(),
+    val statusBadge: String = "LIVE VISION",
+    val errorNotice: String? = null
+)
 
 data class ChatUiState(
     val activeConversation: Conversation? = null,
@@ -97,8 +118,8 @@ data class ChatUiState(
     val autoSpeakResponses: Boolean = false,
     val voiceIdentityConsent: Boolean = false,
     val isVoiceSettingsOpen: Boolean = false,
-    val selectedSpeechLanguage: AppLanguage = AppLanguage.AUTO,
-    val lockedReplyLanguage: AppLanguage? = null,
+    val selectedSpeechLanguage: AppLanguage = AppLanguage.HINDI,
+    val lockedReplyLanguage: AppLanguage? = AppLanguage.HINDI,
     val voiceCaptureState: VoiceCaptureState = VoiceCaptureState.Idle,
     val speechPlaybackState: SpeechPlaybackState = SpeechPlaybackState.Idle,
     val voiceSaveNotice: String? = null,
@@ -121,7 +142,9 @@ data class ChatUiState(
     val hasMusicApiKey: Boolean = false,
     val maskedMusicApiKey: String = "",
     val apiKeyStatusMessage: String? = null,
-    val apiKeyErrorMessage: String? = null
+    val apiKeyErrorMessage: String? = null,
+    // Locked Sparkle Full-Screen Live Camera Vision + Google Search + Wave State
+    val liveCameraState: LiveCameraUiState = LiveCameraUiState()
 )
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -142,7 +165,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val initialApiKeys = apiKeyStore.loadSync()
     private val initialGuestProfile = profileLocalStore.loadProfile(null)
     private val initialVoicePref = voicePreferencesStore.getPreferenceSync(authManager.currentUserId)
-    private val initialSpeechLanguage = colorPreferencesStore.getPreferredLanguageSync(authManager.currentUserId)
+    private val initialSpeechLanguage = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(
+        colorPreferencesStore.getPreferredLanguageSync(authManager.currentUserId)
+    )
     private val initialUserSettings = userSettingsStore.getSettingsSync(authManager.currentUserId)
 
     private val _uiState = MutableStateFlow(
@@ -157,7 +182,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             autoSpeakResponses = initialVoicePref.autoSpeakResponses,
             voiceIdentityConsent = initialVoicePref.voiceIdentityConsent,
             selectedSpeechLanguage = initialSpeechLanguage,
-            lockedReplyLanguage = initialSpeechLanguage.takeIf { it != AppLanguage.AUTO },
+            lockedReplyLanguage = initialSpeechLanguage.takeIf { it != AppLanguage.AUTO } ?: AppLanguage.HINDI,
             userSettings = initialUserSettings,
             searchGroundingEnabled = initialUserSettings.webSearchEnabled,
             appThemeMode = colorPreferencesStore.getAppThemeModeSync(),
@@ -170,6 +195,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var observeMessagesJob: Job? = null
     private var observeConversationsJob: Job? = null
     private val pendingOptimisticMessages = linkedMapOf<String, ChatMessage>()
+
+    // Locked Live Camera Vision streaming state trackers
+    private var liveAnalysisJob: Job? = null
+    private var liveMicResumeJob: Job? = null
+    private var latestLiveCameraFrame: Bitmap? = null
+    private var lastLiveAnalysisStartedAtMs: Long = 0L
+    private var lastLiveSpokenLabel: String? = null
+    private var lastLiveSpokenText: String? = null
+    private var lastLiveSpokenAtMs: Long = 0L
 
     init {
         // Keep API key availability and masked status synchronized reactively
@@ -196,17 +230,71 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Monitor live microphone speech capture state
+        // Monitor live microphone speech capture state (shared smoothly with Live Camera Vision)
         viewModelScope.launch {
             voiceInputManager.captureState.collectLatest { capture ->
-                _uiState.value = _uiState.value.copy(voiceCaptureState = capture)
+                val currentLive = _uiState.value.liveCameraState
+                val updatedLive = if (currentLive.isActive) {
+                    when (capture) {
+                        is VoiceCaptureState.Listening -> currentLive.copy(
+                            isListening = true,
+                            micRmsLevel = capture.rmsLevel,
+                            lastUserTranscript = capture.partialText.ifBlank { currentLive.lastUserTranscript }
+                        )
+                        else -> currentLive.copy(
+                            isListening = false,
+                            micRmsLevel = 0f
+                        )
+                    }
+                } else {
+                    currentLive
+                }
+                _uiState.value = _uiState.value.copy(
+                    voiceCaptureState = capture,
+                    liveCameraState = updatedLive
+                )
+                if (currentLive.isActive &&
+                    currentLive.micEnabled &&
+                    !currentLive.isSpeaking &&
+                    !currentLive.isAnalyzing &&
+                    capture is VoiceCaptureState.Error
+                ) {
+                    voiceInputManager.clearError()
+                    scheduleLiveCameraMicResume(delayMs = 750L)
+                }
             }
         }
 
-        // Monitor TTS speech playback state
+        // Monitor TTS speech playback state (synchronize Live Camera speaking & auto-resume mic)
         viewModelScope.launch {
             voiceOutputManager.playbackState.collectLatest { playback ->
-                _uiState.value = _uiState.value.copy(speechPlaybackState = playback)
+                val currentLive = _uiState.value.liveCameraState
+                val isLiveSpeaking = playback is SpeechPlaybackState.Speaking &&
+                    playback.utteranceKey.startsWith("live_cam_")
+                val updatedLive = if (currentLive.isActive) {
+                    currentLive.copy(
+                        isSpeaking = isLiveSpeaking,
+                        statusBadge = when {
+                            isLiveSpeaking -> "SPEAKING"
+                            currentLive.isAnalyzing -> "ANALYZING"
+                            currentLive.isListening -> "LISTENING"
+                            else -> "LIVE VISION"
+                        }
+                    )
+                } else {
+                    currentLive
+                }
+                _uiState.value = _uiState.value.copy(
+                    speechPlaybackState = playback,
+                    liveCameraState = updatedLive
+                )
+                if (currentLive.isActive &&
+                    currentLive.micEnabled &&
+                    playback is SpeechPlaybackState.Completed &&
+                    playback.utteranceKey.startsWith("live_cam_")
+                ) {
+                    scheduleLiveCameraMicResume(delayMs = 450L)
+                }
             }
         }
 
@@ -332,21 +420,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun restoreThemeAndLanguageForUser(userId: String?) {
         val syncCached = colorPreferencesStore.getThemePreferenceSync(userId)
-        val syncLang = colorPreferencesStore.getPreferredLanguageSync(userId)
+        val syncLang = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(
+            colorPreferencesStore.getPreferredLanguageSync(userId)
+        )
         _uiState.value = _uiState.value.copy(
             themeColorPreference = syncCached,
             selectedSpeechLanguage = syncLang,
-            lockedReplyLanguage = syncLang.takeIf { it != AppLanguage.AUTO }
+            lockedReplyLanguage = syncLang.takeIf { it != AppLanguage.AUTO } ?: AppLanguage.HINDI
         )
         viewModelScope.launch {
             val cachedTheme = colorPreferencesStore.getThemePreference(userId)
             val localUpdatedAtMs = colorPreferencesStore.getThemeUpdatedAtMsSync(userId)
             val pendingCloudSync = colorPreferencesStore.hasPendingThemeCloudSync(userId)
-            val cachedLang = colorPreferencesStore.getPreferredLanguage(userId)
+            val cachedLang = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(
+                colorPreferencesStore.getPreferredLanguage(userId)
+            )
             _uiState.value = _uiState.value.copy(
                 themeColorPreference = cachedTheme,
                 selectedSpeechLanguage = cachedLang,
-                lockedReplyLanguage = cachedLang.takeIf { it != AppLanguage.AUTO } ?: _uiState.value.lockedReplyLanguage
+                lockedReplyLanguage = cachedLang.takeIf { it != AppLanguage.AUTO }
+                    ?: com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(_uiState.value.lockedReplyLanguage)
+                        .takeIf { it != AppLanguage.AUTO }
+                    ?: AppLanguage.HINDI
             )
 
             if (!userId.isNullOrBlank()) {
@@ -826,21 +921,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun isSpeechRecognitionAvailable(): Boolean = voiceInputManager.isSpeechRecognitionAvailable()
 
     fun setSpeechLanguage(language: AppLanguage) {
+        val safeLanguage = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(language)
         val userId = _uiState.value.currentUser?.uid
-        colorPreferencesStore.savePreferredLanguageSync(userId, language)
+        colorPreferencesStore.savePreferredLanguageSync(userId, safeLanguage)
         val updatedSettings = _uiState.value.userSettings.copy(
-            appLanguageTag = language.nativeLabel,
-            voiceLanguageTag = language.nativeLabel
+            appLanguageTag = safeLanguage.nativeLabel,
+            voiceLanguageTag = safeLanguage.nativeLabel
         )
         val nowMs = System.currentTimeMillis()
         userSettingsStore.saveSettingsSync(userId, updatedSettings, updatedAtMs = nowMs, markPendingCloudSync = true)
         _uiState.value = _uiState.value.copy(
-            selectedSpeechLanguage = language,
-            lockedReplyLanguage = language.takeIf { it != AppLanguage.AUTO },
+            selectedSpeechLanguage = safeLanguage,
+            lockedReplyLanguage = safeLanguage.takeIf { it != AppLanguage.AUTO } ?: AppLanguage.HINDI,
             userSettings = updatedSettings
         )
         viewModelScope.launch {
-            colorPreferencesStore.savePreferredLanguage(userId, language)
+            colorPreferencesStore.savePreferredLanguage(userId, safeLanguage)
             userSettingsStore.saveSettings(userId, updatedSettings, updatedAtMs = nowMs, markPendingCloudSync = true)
             if (!userId.isNullOrBlank()) {
                 repository.saveAppSettings(userId, updatedSettings).onSuccess {
@@ -857,7 +953,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             voiceSaveNotice = if (enabled) {
                 "Strict Hindi voice (hi-IN) locked."
             } else {
-                "Auto language detection restored."
+                "Auto Hindi / Urdu detection active."
             }
         )
     }
@@ -1240,7 +1336,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     errorMessage = null
                 )
 
-                // 1. Analyze intent & resolve sticky conversation language (keeps Hindi locked strictly across turns)
+                // 1. Analyze intent & resolve sticky Hindi/Urdu conversation language (never switches to English)
                 val stickyLanguage = if (trimmed.isNotEmpty()) {
                     com.example.ai.MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
                         text = trimmed,
@@ -1248,17 +1344,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         currentLockedLanguage = _uiState.value.lockedReplyLanguage
                     )
                 } else {
-                    _uiState.value.lockedReplyLanguage ?: speechLangHint
+                    com.example.ai.MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+                        text = "",
+                        selectedSpeechLanguage = speechLangHint,
+                        currentLockedLanguage = _uiState.value.lockedReplyLanguage
+                    )
                 }
-                val effectiveLanguageHint = when {
-                    speechLangHint != AppLanguage.AUTO -> speechLangHint
-                    stickyLanguage == AppLanguage.HINDI -> AppLanguage.HINDI
-                    else -> speechLangHint
+                val effectiveLanguageHint = when (speechLangHint) {
+                    AppLanguage.URDU -> AppLanguage.URDU
+                    AppLanguage.HINDI -> AppLanguage.HINDI
+                    else -> stickyLanguage
                 }
                 val canTriggerMediaIntent = (attachment == null || attachment.type == AttachmentType.IMAGE)
                 val intentResult = if (canTriggerMediaIntent && trimmed.isNotEmpty()) {
                     if (fromVoiceInput) {
-                        _uiState.value = _uiState.value.copy(retryStatus = "Understanding voice command...")
+                        _uiState.value = _uiState.value.copy(retryStatus = "आवाज़ समझी जा रही है...")
                         aiService.analyzeVoiceIntent(trimmed, effectiveLanguageHint)
                     } else {
                         com.example.ai.MultilingualVoiceIntentAnalyzer.analyzeFast(trimmed, effectiveLanguageHint)
@@ -1277,16 +1377,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     null
                 }
                 val resolvedResponseLanguage = when {
-                    speechLangHint != AppLanguage.AUTO -> speechLangHint
-                    stickyLanguage == AppLanguage.HINDI -> AppLanguage.HINDI
-                    intentResult.detectedLanguage != AppLanguage.AUTO -> intentResult.detectedLanguage
+                    speechLangHint == AppLanguage.HINDI || speechLangHint == AppLanguage.URDU -> speechLangHint
+                    explicitSwitch != null -> explicitSwitch
+                    intentResult.detectedLanguage == AppLanguage.URDU || intentResult.detectedLanguage == AppLanguage.HINDI ->
+                        intentResult.detectedLanguage
                     else -> stickyLanguage
                 }
                 val nextLockedLanguage = when {
-                    speechLangHint != AppLanguage.AUTO -> speechLangHint
+                    speechLangHint == AppLanguage.HINDI || speechLangHint == AppLanguage.URDU -> speechLangHint
                     explicitSwitch != null -> explicitSwitch
-                    resolvedResponseLanguage == AppLanguage.HINDI -> AppLanguage.HINDI
-                    else -> _uiState.value.lockedReplyLanguage
+                    resolvedResponseLanguage == AppLanguage.URDU -> AppLanguage.URDU
+                    else -> AppLanguage.HINDI
                 }
                 if (nextLockedLanguage != _uiState.value.lockedReplyLanguage) {
                     _uiState.value = _uiState.value.copy(lockedReplyLanguage = nextLockedLanguage)
@@ -1339,9 +1440,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                 _uiState.value = _uiState.value.copy(pendingAttachment = null)
 
-                // 2b. Check canonical Neon Chat creator identity queries when in standard chat mode
+                // 2b. Check canonical Neon Chat creator identity queries when in standard chat mode (Hindi/Urdu only)
                 if (!dispatchAsImageGen && !dispatchAsVideoGen && attachment == null) {
-                    val directCreatorReply = CreatorIdentityConfig.matchDirectCreatorResponse(userDisplayText)
+                    val directCreatorReply = CreatorIdentityConfig.matchDirectCreatorResponse(
+                        prompt = userDisplayText,
+                        preferredLanguage = resolvedResponseLanguage
+                    )
                     if (directCreatorReply != null) {
                         val modelMsg = ChatMessage(
                             id = UUID.randomUUID().toString(),
@@ -1535,10 +1639,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun localizedImageCaption(language: AppLanguage, originalRequest: String): String {
         return when (language) {
-            AppLanguage.HINDI -> "यहाँ आपकी तस्वीर तैयार है: \"$originalRequest\""
-            AppLanguage.URDU -> "آپ کی تصویر تیار ہے: \"$originalRequest\""
-            AppLanguage.ARABIC -> "تم إنشاء الصورة لـ: \"$originalRequest\""
-            AppLanguage.ENGLISH, AppLanguage.AUTO -> "Generated image for: \"$originalRequest\""
+            AppLanguage.URDU, AppLanguage.ARABIC -> "آپ کی تصویر تیار ہے: \"$originalRequest\""
+            else -> "यहाँ आपकी तस्वीर तैयार है: \"$originalRequest\""
         }
     }
 
@@ -1915,7 +2017,320 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         authManager.continueAsGuest()
     }
 
+    // =========================================================================
+    // LOCKED SPARKLE FEATURE: FULL-SCREEN LIVE CAMERA VISION + GOOGLE SEARCH
+    // =========================================================================
+
+    fun openLiveCamera() {
+        activeGenerationJob?.cancel()
+        voiceInputManager.cancel()
+        voiceOutputManager.stop()
+        liveAnalysisJob?.cancel()
+        liveMicResumeJob?.cancel()
+        latestLiveCameraFrame = null
+        lastLiveAnalysisStartedAtMs = 0L
+        lastLiveSpokenLabel = null
+        lastLiveSpokenText = null
+        lastLiveSpokenAtMs = 0L
+
+        _uiState.value = _uiState.value.copy(
+            isHistoryDrawerOpen = false,
+            liveCameraState = LiveCameraUiState(
+                isActive = true,
+                micEnabled = true,
+                statusBadge = "LIVE VISION"
+            )
+        )
+    }
+
+    fun closeLiveCamera() {
+        liveMicResumeJob?.cancel()
+        liveAnalysisJob?.cancel()
+        voiceInputManager.cancel()
+        val playback = _uiState.value.speechPlaybackState
+        if (playback is SpeechPlaybackState.Speaking && playback.utteranceKey.startsWith("live_cam_")) {
+            voiceOutputManager.stop()
+        }
+        latestLiveCameraFrame = null
+        lastLiveSpokenLabel = null
+        lastLiveSpokenText = null
+        lastLiveSpokenAtMs = 0L
+        _uiState.value = _uiState.value.copy(liveCameraState = LiveCameraUiState(isActive = false))
+    }
+
+    fun onLiveCameraPermissionsUpdated(hasCamera: Boolean, hasMic: Boolean) {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive) return
+        if (!hasMic && current.micEnabled) {
+            _uiState.value = _uiState.value.copy(
+                liveCameraState = current.copy(micEnabled = false)
+            )
+            return
+        }
+        if (hasCamera && hasMic && current.micEnabled && !current.isListening && !current.isSpeaking) {
+            scheduleLiveCameraMicResume(delayMs = 500L)
+        }
+    }
+
+    fun toggleLiveCameraLens() {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive) return
+        val nextFront = !current.useFrontCamera
+        _uiState.value = _uiState.value.copy(
+            liveCameraState = current.copy(
+                useFrontCamera = nextFront,
+                torchEnabled = if (nextFront) false else current.torchEnabled
+            )
+        )
+    }
+
+    fun toggleLiveCameraTorch() {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive || current.useFrontCamera) return
+        _uiState.value = _uiState.value.copy(
+            liveCameraState = current.copy(torchEnabled = !current.torchEnabled)
+        )
+    }
+
+    fun toggleLiveCameraMic() {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive) return
+        val nextEnabled = !current.micEnabled
+        liveMicResumeJob?.cancel()
+        if (nextEnabled) {
+            _uiState.value = _uiState.value.copy(
+                liveCameraState = current.copy(micEnabled = true, errorNotice = null)
+            )
+            startLiveCameraVoiceListeningInternal()
+        } else {
+            voiceInputManager.cancel()
+            _uiState.value = _uiState.value.copy(
+                liveCameraState = current.copy(
+                    micEnabled = false,
+                    isListening = false,
+                    micRmsLevel = 0f
+                )
+            )
+        }
+    }
+
+    fun interruptAndAskLiveCamera() {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive) return
+        liveMicResumeJob?.cancel()
+        voiceOutputManager.stop()
+        _uiState.value = _uiState.value.copy(
+            liveCameraState = current.copy(micEnabled = true, isSpeaking = false, errorNotice = null)
+        )
+        startLiveCameraVoiceListeningInternal()
+    }
+
+    fun onLiveCameraFrame(frameBitmap: Bitmap) {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive) return
+
+        val prev = latestLiveCameraFrame
+        latestLiveCameraFrame = frameBitmap
+        if (prev != null && prev !== frameBitmap && !prev.isRecycled) {
+            runCatching { prev.recycle() }
+        }
+
+        val now = System.currentTimeMillis()
+        val isPassiveTriggerAllowed = LiveCameraThrottler.shouldTriggerPassiveAnalysis(
+            isActive = current.isActive,
+            isAnalyzing = current.isAnalyzing,
+            isSpeaking = current.isSpeaking,
+            isUserAsking = current.isListening && current.lastUserTranscript.isNotBlank(),
+            nowMs = now,
+            lastAnalysisMs = lastLiveAnalysisStartedAtMs,
+            minIntervalMs = 1_200L
+        )
+        if (!isPassiveTriggerAllowed) return
+
+        runLiveFrameAnalysis(frame = frameBitmap, spokenQuestion = null)
+    }
+
+    fun triggerManualLiveScan() {
+        val frame = latestLiveCameraFrame ?: return
+        if (_uiState.value.liveCameraState.isAnalyzing) return
+        runLiveFrameAnalysis(frame = frame, spokenQuestion = null, forceSpeak = true)
+    }
+
+    fun askLiveCameraQuestion(question: String) {
+        val clean = question.trim()
+        val frame = latestLiveCameraFrame
+        if (clean.isBlank() || frame == null || !_uiState.value.liveCameraState.isActive) return
+        liveAnalysisJob?.cancel()
+        voiceOutputManager.stop()
+        _uiState.value = _uiState.value.copy(
+            liveCameraState = _uiState.value.liveCameraState.copy(
+                lastUserTranscript = clean,
+                statusBadge = "SEARCHING...",
+                errorNotice = null
+            )
+        )
+        runLiveFrameAnalysis(frame = frame, spokenQuestion = clean, forceSpeak = true)
+    }
+
+    private fun runLiveFrameAnalysis(
+        frame: Bitmap,
+        spokenQuestion: String?,
+        forceSpeak: Boolean = false
+    ) {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive || frame.isRecycled) return
+
+        val snapshotBitmap = runCatching {
+            frame.copy(frame.config ?: Bitmap.Config.ARGB_8888, false)
+        }.getOrNull() ?: frame
+
+        lastLiveAnalysisStartedAtMs = System.currentTimeMillis()
+        _uiState.value = _uiState.value.copy(
+            liveCameraState = _uiState.value.liveCameraState.copy(
+                isAnalyzing = true,
+                statusBadge = if (!spokenQuestion.isNullOrBlank()) "GOOGLE SEARCH" else "IDENTIFYING",
+                errorNotice = null
+            )
+        )
+
+        val lockedLang = com.example.ai.MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+            text = spokenQuestion.orEmpty(),
+            selectedSpeechLanguage = _uiState.value.selectedSpeechLanguage,
+            currentLockedLanguage = _uiState.value.lockedReplyLanguage
+        )
+        val selectedVoice = _uiState.value.selectedVoice
+
+        liveAnalysisJob = viewModelScope.launch {
+            try {
+                val result = aiService.analyzeLiveCameraFrame(
+                    frameBitmap = snapshotBitmap,
+                    spokenQuestion = spokenQuestion,
+                    lastDetectedLabel = lastLiveSpokenLabel,
+                    lastSpokenSummary = lastLiveSpokenText,
+                    targetLanguage = lockedLang,
+                    voiceOption = selectedVoice,
+                    enableSearchGrounding = true
+                )
+
+                val latestState = _uiState.value.liveCameraState
+                if (!latestState.isActive) return@launch
+
+                result.onSuccess { vision ->
+                    val now = System.currentTimeMillis()
+                    val parsedLite = com.example.ui.camera.LiveVisionParsedResult(
+                        detectedLabel = vision.detectedLabel,
+                        spokenText = vision.spokenText,
+                        hasNewChange = vision.hasNewChange
+                    )
+                    val shouldSpeak = forceSpeak ||
+                        !spokenQuestion.isNullOrBlank() ||
+                        LiveCameraThrottler.shouldSpeakPassiveResult(
+                            parsed = parsedLite,
+                            lastSpokenLabel = lastLiveSpokenLabel,
+                            lastSpokenText = lastLiveSpokenText,
+                            lastSpokenAtMs = lastLiveSpokenAtMs,
+                            nowMs = now
+                        )
+
+                    val replyLang = if (!spokenQuestion.isNullOrBlank()) {
+                        com.example.ai.MultilingualVoiceIntentAnalyzer.resolveStickyConversationLanguage(
+                            text = spokenQuestion,
+                            selectedSpeechLanguage = _uiState.value.selectedSpeechLanguage,
+                            currentLockedLanguage = lockedLang
+                        )
+                    } else {
+                        lockedLang
+                    }
+
+                    val updatedResponse = vision.spokenText.ifBlank { latestState.aiResponseText }
+                    _uiState.value = _uiState.value.copy(
+                        liveCameraState = latestState.copy(
+                            isAnalyzing = false,
+                            detectedLabel = vision.detectedLabel,
+                            aiResponseText = updatedResponse,
+                            groundingSources = vision.sources,
+                            statusBadge = if (shouldSpeak) "SPEAKING" else if (vision.usedGoogleSearch) "LIVE + SEARCH" else "LIVE VISION",
+                            errorNotice = null
+                        )
+                    )
+
+                    if (shouldSpeak && vision.spokenText.isNotBlank()) {
+                        lastLiveSpokenLabel = vision.detectedLabel
+                        lastLiveSpokenText = vision.spokenText
+                        lastLiveSpokenAtMs = now
+                        // Pause STT during active TTS playback so the mic does not capture AI output
+                        liveMicResumeJob?.cancel()
+                        voiceInputManager.cancel()
+                        voiceOutputManager.speakLiveCameraReply(
+                            rawText = vision.spokenText,
+                            voiceOption = selectedVoice,
+                            languageHint = replyLang
+                        )
+                    } else if (vision.detectedLabel.isNotBlank()) {
+                        lastLiveSpokenLabel = vision.detectedLabel
+                    }
+                }.onFailure { err ->
+                    val latestAfterErr = _uiState.value.liveCameraState
+                    if (!latestAfterErr.isActive) return@launch
+                    _uiState.value = _uiState.value.copy(
+                        liveCameraState = latestAfterErr.copy(
+                            isAnalyzing = false,
+                            statusBadge = "LIVE VISION",
+                            errorNotice = if (!spokenQuestion.isNullOrBlank()) {
+                                err.localizedMessage ?: "Could not reach live AI vision."
+                            } else null
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (snapshotBitmap !== latestLiveCameraFrame && !snapshotBitmap.isRecycled) {
+                    runCatching { snapshotBitmap.recycle() }
+                }
+                val stillActive = _uiState.value.liveCameraState
+                if (stillActive.isActive && stillActive.isAnalyzing) {
+                    _uiState.value = _uiState.value.copy(
+                        liveCameraState = stillActive.copy(isAnalyzing = false)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scheduleLiveCameraMicResume(delayMs: Long) {
+        liveMicResumeJob?.cancel()
+        liveMicResumeJob = viewModelScope.launch {
+            delay(delayMs)
+            val state = _uiState.value.liveCameraState
+            if (state.isActive && state.micEnabled && !state.isSpeaking && !state.isListening) {
+                startLiveCameraVoiceListeningInternal()
+            }
+        }
+    }
+
+    private fun startLiveCameraVoiceListeningInternal() {
+        val current = _uiState.value.liveCameraState
+        if (!current.isActive || !current.micEnabled) return
+        if (!voiceInputManager.isSpeechRecognitionAvailable()) return
+
+        val lang = _uiState.value.lockedReplyLanguage ?: _uiState.value.selectedSpeechLanguage
+        voiceInputManager.startListening(lang) { text, isFinal ->
+            val live = _uiState.value.liveCameraState
+            if (!live.isActive) return@startListening
+            _uiState.value = _uiState.value.copy(
+                liveCameraState = live.copy(lastUserTranscript = text)
+            )
+            if (isFinal && text.isNotBlank()) {
+                askLiveCameraQuestion(text)
+            }
+        }
+    }
+
     override fun onCleared() {
+        liveAnalysisJob?.cancel()
+        liveMicResumeJob?.cancel()
+        latestLiveCameraFrame = null
         voiceInputManager.shutdown()
         voiceOutputManager.shutdown()
         super.onCleared()

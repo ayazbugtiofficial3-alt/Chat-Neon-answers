@@ -133,14 +133,13 @@ internal fun GeneralLanguageSectionContent(
         listOf(
             AppLanguage.HINDI,
             AppLanguage.URDU,
-            AppLanguage.ENGLISH,
             AppLanguage.AUTO
         )
     }
 
-    SettingsCardContainer(title = "AI & Voice Language") {
+    SettingsCardContainer(title = "AI & Voice Language (Hindi / Urdu Only)") {
         Text(
-            text = "Choose your preferred AI reply & voice language. Saved permanently across app restarts.",
+            text = "Neon Chat speaks and responds strictly in Hindi (हिन्दी) and Urdu (اردو) — saved permanently across restarts.",
             style = MaterialTheme.typography.bodySmall,
             color = palette.textSecondary
         )
@@ -190,11 +189,11 @@ internal fun GeneralLanguageSectionContent(
         }
         Spacer(modifier = Modifier.height(10.dp))
         SettingsDropdownRow(
-            label = "All Languages",
-            value = selectedLanguage.nativeLabel,
-            options = AppLanguage.entries.map { it.nativeLabel },
+            label = "Active Language Lock",
+            value = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(selectedLanguage).nativeLabel,
+            options = quickLanguages.map { it.nativeLabel },
             onSelected = { native ->
-                AppLanguage.entries.firstOrNull { it.nativeLabel == native }?.let(onSelectLanguage)
+                quickLanguages.firstOrNull { it.nativeLabel == native }?.let(onSelectLanguage)
             }
         )
     }
@@ -560,12 +559,13 @@ internal fun VoiceSectionContent(
             onSelected = { onUpdateUserSettings(userSettings.copy(voiceModel = it)) }
         )
         HorizontalDivider(color = palette.border, modifier = Modifier.padding(vertical = 8.dp))
+        val allowedVoiceLanguages = remember { listOf(AppLanguage.HINDI, AppLanguage.URDU, AppLanguage.AUTO) }
         SettingsDropdownRow(
             label = "Language Detection",
-            value = selectedLanguage.nativeLabel,
-            options = AppLanguage.entries.map { it.nativeLabel },
+            value = com.example.ai.MultilingualVoiceIntentAnalyzer.sanitizeAllowedLanguage(selectedLanguage).nativeLabel,
+            options = allowedVoiceLanguages.map { it.nativeLabel },
             onSelected = { native ->
-                AppLanguage.entries.firstOrNull { it.nativeLabel == native }?.let(onSelectLanguage)
+                allowedVoiceLanguages.firstOrNull { it.nativeLabel == native }?.let(onSelectLanguage)
             }
         )
         HorizontalDivider(color = palette.border, modifier = Modifier.padding(vertical = 8.dp))

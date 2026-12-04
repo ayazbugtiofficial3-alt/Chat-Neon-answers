@@ -130,6 +130,7 @@ fun ChatInputBar(
     onStopGeneration: () -> Unit,
     onModeChange: (ComposerMode) -> Unit,
     onRemoveAttachment: () -> Unit,
+    onOpenLiveCamera: (() -> Unit)? = null,
     resetTrigger: Int = 0,
     applyNavBarsPadding: Boolean = true,
     modifier: Modifier = Modifier
@@ -660,22 +661,34 @@ fun ChatInputBar(
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isImageMode) {
+                            if (onOpenLiveCamera != null) {
+                                Brush.linearGradient(listOf(NeonBlue, NeonPurple, NeonPink))
+                            } else if (isImageMode) {
                                 Brush.linearGradient(listOf(NeonPink, NeonPurple))
                             } else {
                                 Brush.linearGradient(listOf(palette.sparkleIdleStart, palette.sparkleIdleEnd))
                             }
                         )
                         .clickable {
-                            onModeChange(if (isImageMode) ComposerMode.CHAT else ComposerMode.IMAGE_GEN)
+                            if (onOpenLiveCamera != null) {
+                                onOpenLiveCamera()
+                            } else {
+                                onModeChange(if (isImageMode) ComposerMode.CHAT else ComposerMode.IMAGE_GEN)
+                            }
                         }
                         .testTag("toggle_image_mode_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = if (isImageMode) "Switch to Chat Mode" else "Switch to Image Creation Mode",
-                        tint = if (isImageMode) Color.White else NeonBlue,
+                        contentDescription = if (onOpenLiveCamera != null) {
+                            "Open Live Camera AI Vision"
+                        } else if (isImageMode) {
+                            "Switch to Chat Mode"
+                        } else {
+                            "Switch to Image Creation Mode"
+                        },
+                        tint = if (onOpenLiveCamera != null || isImageMode) Color.White else NeonBlue,
                         modifier = Modifier.size(20.dp)
                     )
                 }

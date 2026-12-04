@@ -22,11 +22,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -243,91 +240,13 @@ fun HistoryDrawerContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // AI Voice Settings Quick Entry
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.tintedAccentSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, NeonPurple.copy(alpha = 0.28f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenVoiceSettings() }
-                    .testTag("drawer_voice_settings_button")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.RecordVoiceOver,
-                        contentDescription = "AI Voice Settings",
-                        tint = NeonPurple,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "AI Voice Settings",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = selectedVoice.displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeonPurple
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // App Settings Hub (Voice, General, Codex, Connections, Appearance, Chat Settings)
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.surfaceVariant,
-                border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenSettingsHub() }
-                    .testTag("drawer_settings_hub_button")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "App Settings",
-                        tint = NeonBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Settings & Preferences",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Voice, General, Codex, Appearance...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Divider(color = palette.border)
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Account & Session Footer
-            val signInBtnColor = themeColorPreference.colorFor(ButtonColorTarget.GOOGLE_SIGN_IN_BUTTON)
+            // Clean Account Footer (Signed-in account status & Sign Out, or clean local session without repeated sign-in prompts)
             val signOutBtnColor = themeColorPreference.colorFor(ButtonColorTarget.SIGN_OUT_BUTTON)
 
             if (currentUser != null && !isGuest) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Divider(color = palette.border)
+                Spacer(modifier = Modifier.height(12.dp))
                 val resolvedPhoto = userProfile?.photoUrl?.takeIf { it.isNotBlank() } ?: currentUser.photoUrl?.toString()
                 val resolvedName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUser.displayName ?: "Google User"
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -400,93 +319,6 @@ fun HistoryDrawerContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(text = "Sign Out")
-                    }
-                }
-            } else {
-                val guestPhoto = userProfile?.photoUrl?.takeIf { it.isNotBlank() }
-                val guestName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: "Guest Session"
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (!guestPhoto.isNullOrBlank()) {
-                            AsyncImage(
-                                model = guestPhoto,
-                                contentDescription = "Guest Avatar",
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = guestName,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Sign in with Google to sync across devices",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = onSignInWithGoogle,
-                        enabled = !isAuthBusy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = signInBtnColor.containerColor,
-                            contentColor = signInBtnColor.contentColor
-                        ),
-                        border = if (signInBtnColor == ButtonColorChoice.WHITE) {
-                            androidx.compose.foundation.BorderStroke(1.dp, signInBtnColor.borderColor)
-                        } else {
-                            null
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("drawer_signin_button")
-                    ) {
-                        if (isAuthBusy) {
-                            CircularProgressIndicator(
-                                color = signInBtnColor.contentColor,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = "Opening Google...")
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Login,
-                                contentDescription = "Google Sign-In",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = "Sign in with Google")
-                        }
-                    }
-                    if (!authErrorMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = palette.errorSurface,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, palette.errorBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = authErrorMessage,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.errorContent,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
                     }
                 }
             }
