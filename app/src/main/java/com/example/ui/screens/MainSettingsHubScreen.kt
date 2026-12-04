@@ -39,6 +39,10 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +51,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import com.example.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -165,6 +173,7 @@ fun MainSettingsHubScreen(
     var searchQuery by remember { mutableStateOf("") }
     var geminiInput by remember { mutableStateOf("") }
     var musicInput by remember { mutableStateOf("") }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     val isSignedIn = !isGuest && currentUser != null
     val resolvedName: String = userProfile?.displayName?.takeIf { it.isNotBlank() }
@@ -260,6 +269,15 @@ fun MainSettingsHubScreen(
                 testTag = "menu_section_storage",
                 keywords = "storage cache clear space cleanup media data usage",
                 onClick = { activeSection = SettingsSection.STORAGE }
+            ),
+            SettingsMenuEntry(
+                id = "about",
+                title = "About",
+                subtitle = "NEON Chat • Created by Ayaz Bugti",
+                icon = Icons.Default.Info,
+                testTag = "menu_section_about",
+                keywords = "about creator developer ayaz bugti version credit info",
+                onClick = { showAboutDialog = true }
             )
         )
     }
@@ -728,6 +746,124 @@ fun MainSettingsHubScreen(
                                     onClearMusicApiKey = onClearMusicApiKey
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showAboutDialog) {
+            Dialog(onDismissRequest = { showAboutDialog = false }) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.White,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, Color(0xFFE5E7EB)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 340.dp)
+                        .testTag("about_dialog_card")
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 26.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF090C10))
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_neon_star_glow),
+                                contentDescription = "NEON Star",
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "NEON Chat",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 22.sp,
+                                letterSpacing = (-0.3).sp
+                            ),
+                            color = Color(0xFF111827)
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFEEF2FF)
+                        ) {
+                            Text(
+                                text = "Created by Ayaz Bugti",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                ),
+                                color = Color(0xFF4F46E5),
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .testTag("about_modal_creator")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "High-contrast AI chat, photo generation, and video storyboards powered by Google Gemini.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            ),
+                            color = Color(0xFF4B5563),
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFF3F4F6)
+                        ) {
+                            Text(
+                                text = "Version 1.0.0 • Production Build",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp
+                                ),
+                                color = Color(0xFF6B7280),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        Button(
+                            onClick = { showAboutDialog = false },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF111827),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .testTag("about_dialog_close_button")
+                        ) {
+                            Text(
+                                text = "Close",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
                         }
                     }
                 }

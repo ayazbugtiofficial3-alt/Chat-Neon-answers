@@ -1,5 +1,5 @@
 {
-  "name": "Neon Chat",
+  "name": "NEON Chat",
   "description": "AI Chat Assistant and Image Generator powered by Google Gemini",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

@@ -1125,53 +1125,5 @@ private fun NeonHeroEmptyState(
             color = palette.textSecondary,
             textAlign = TextAlign.Center
         )
-
-        if (isGuest) {
-            Spacer(modifier = Modifier.height(18.dp))
-            Button(
-                onClick = onSignInWithGoogle,
-                enabled = !isAuthBusy,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = signInButtonColor.containerColor,
-                    contentColor = signInButtonColor.contentColor
-                ),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (signInButtonColor == ButtonColorChoice.WHITE) {
-                        signInButtonColor.borderColor
-                    } else {
-                        signInButtonColor.borderColor.copy(alpha = 0.65f)
-                    }
-                ),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("hero_signin_button")
-            ) {
-                if (isAuthBusy) {
-                    CircularProgressIndicator(
-                        color = signInButtonColor.contentColor,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Opening Google Sign-In...",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Login,
-                        contentDescription = "Sign in with Google",
-                        tint = signInButtonColor.contentColor,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Sign in with Google",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                }
-            }
-        }
     }
 }
