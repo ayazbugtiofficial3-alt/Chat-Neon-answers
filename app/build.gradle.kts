@@ -144,16 +144,25 @@ tasks.register<Copy>("syncNeonApk") {
   dependsOn("assembleDebug")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   into(rootProject.layout.projectDirectory.dir("neon"))
+  rename("app-debug.apk", "neon-chat.apk")
+}
+
+tasks.register<Copy>("copyNeonChatToDownload") {
+  dependsOn("assembleDebug")
+  from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+  into(rootProject.layout.projectDirectory.dir("download"))
+  rename("app-debug.apk", "neon-chat.apk")
 }
 
 tasks.register<Copy>("copyAppFolderApk") {
   dependsOn("assembleDebug")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   into(layout.projectDirectory.dir("download"))
+  rename("app-debug.apk", "neon-chat.apk")
 }
 
 tasks.register<Copy>("syncDownloadApk") {
-  dependsOn("assembleDebug", "copyAppFolderApk", "syncNeonApk")
+  dependsOn("assembleDebug", "copyNeonChatToDownload", "copyAppFolderApk", "syncNeonApk")
   from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   into(rootProject.layout.projectDirectory.dir("download"))
 }
