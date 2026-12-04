@@ -22,13 +22,14 @@ class NeonSplashScreenTest {
     }
 
     @Test
-    fun splashAutoTransitionTriggersAfterDuration() = runTest {
+    fun splashAutoTransitionTriggersAfterFastOneSecondDuration() = runTest {
         var finished = false
-        val durationMs = 2000L
+        val durationMs = com.example.ui.screens.DEFAULT_SPLASH_DURATION_MS
+        assertEquals(1000L, durationMs)
 
         // Simulated splash timer logic
         backgroundScope.launch {
-            kotlinx.coroutines.delay(durationMs)
+            delay(durationMs)
             finished = true
         }
 
@@ -36,7 +37,31 @@ class NeonSplashScreenTest {
         advanceTimeBy(durationMs / 2)
         assertFalse("Splash should remain active at half duration", finished)
         advanceTimeBy(durationMs / 2 + 50L)
-        assertTrue("Splash should finish after full duration", finished)
+        assertTrue("Splash should finish right around 1 second", finished)
+    }
+
+    @Test
+    fun photoMessagesAreIdentifiedDistinctlyFromTextMessagesForPopupRules() {
+        val textMsg = com.example.model.ChatMessage(
+            id = "t1",
+            text = "Hello",
+            messageType = com.example.model.ChatMessage.TYPE_TEXT
+        )
+        val genImageMsg = com.example.model.ChatMessage(
+            id = "i1",
+            text = "Generated caption",
+            messageType = com.example.model.ChatMessage.TYPE_IMAGE_GEN,
+            imageUrl = "file:///photo.png"
+        )
+        val userPhotoMsg = com.example.model.ChatMessage(
+            id = "i2",
+            text = "Analyze this photo",
+            messageType = com.example.model.ChatMessage.TYPE_PHOTO_QA,
+            imageUrl = "content://media/photo"
+        )
+        assertFalse(com.example.ui.components.isPhotoOrImageMessage(textMsg))
+        assertTrue(com.example.ui.components.isPhotoOrImageMessage(genImageMsg))
+        assertTrue(com.example.ui.components.isPhotoOrImageMessage(userPhotoMsg))
     }
 
     @Test

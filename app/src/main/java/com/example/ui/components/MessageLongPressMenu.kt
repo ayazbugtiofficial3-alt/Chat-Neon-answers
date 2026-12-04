@@ -54,6 +54,16 @@ import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonTheme
 
+internal fun isPhotoOrImageMessage(message: ChatMessage): Boolean {
+    val isNonPhotoMedia = message.messageType == ChatMessage.TYPE_VIDEO_QA ||
+        message.messageType == ChatMessage.TYPE_AUDIO_QA ||
+        message.messageType == ChatMessage.TYPE_MUSIC_GEN
+    if (isNonPhotoMedia) return false
+    return message.messageType == ChatMessage.TYPE_IMAGE_GEN ||
+        message.messageType == ChatMessage.TYPE_PHOTO_QA ||
+        !message.imageUrl.isNullOrBlank()
+}
+
 @Composable
 fun MessageLongPressOverlay(
     selectedMessage: ChatMessage?,
@@ -99,6 +109,9 @@ fun MessageLongPressOverlay(
                 exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(120)) + scaleOut(targetScale = 0.9f)
             ) {
                 if (selectedMessage != null) {
+                    val showCopyOption = !isPhotoOrImageMessage(selectedMessage) &&
+                        selectedMessage.text.isNotBlank()
+
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = palette.popupMenuBg,
@@ -119,25 +132,27 @@ fun MessageLongPressOverlay(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            MessagePopupActionRow(
-                                label = "Copy Text",
-                                icon = Icons.Default.ContentCopy,
-                                iconTint = NeonBlue,
-                                textColor = palette.textPrimary,
-                                testTag = "message_menu_copy",
-                                onClick = {
-                                    onCopyText(selectedMessage)
-                                    onDismiss()
-                                }
-                            )
+                            if (showCopyOption) {
+                                MessagePopupActionRow(
+                                    label = "Copy",
+                                    icon = Icons.Default.ContentCopy,
+                                    iconTint = NeonBlue,
+                                    textColor = palette.textPrimary,
+                                    testTag = "message_menu_copy",
+                                    onClick = {
+                                        onCopyText(selectedMessage)
+                                        onDismiss()
+                                    }
+                                )
 
-                            HorizontalDivider(
-                                color = palette.border.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
+                                HorizontalDivider(
+                                    color = palette.border.copy(alpha = 0.6f),
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                )
+                            }
 
                             MessagePopupActionRow(
-                                label = "Delete Message",
+                                label = "Delete",
                                 icon = Icons.Default.DeleteOutline,
                                 iconTint = ErrorRed,
                                 textColor = ErrorRed,

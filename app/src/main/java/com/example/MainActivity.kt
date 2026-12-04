@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
                     AnimatedVisibility(
                         visible = isSplashVisible,
                         enter = fadeIn(),
-                        exit = fadeOut(animationSpec = tween(durationMillis = 350))
+                        exit = fadeOut(animationSpec = tween(durationMillis = 180))
                     ) {
                         NeonSplashScreen(
                             onSplashFinished = { isSplashVisible = false }

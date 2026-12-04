@@ -455,7 +455,7 @@ fun ChatScreen(
                                         speechPlaybackState = uiState.speechPlaybackState,
                                         playAudioButtonColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.PLAY_AUDIO_BUTTON),
                                         userBubbleColor = uiState.themeColorPreference.colorFor(ButtonColorTarget.CHAT_BUBBLES),
-                                        longPressDelayMs = 1000L,
+                                        longPressDelayMs = 500L,
                                         onSpeakToggle = { id, text ->
                                             viewModel.speakMessage(id, text)
                                         },

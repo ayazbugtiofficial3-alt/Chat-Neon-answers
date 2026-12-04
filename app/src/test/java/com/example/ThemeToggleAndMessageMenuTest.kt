@@ -224,13 +224,20 @@ class ThemeToggleAndMessageMenuTest {
     }
 
     @Test
-    fun `long press 2_2s opens popup with Copy Text Delete Message and Clear All Messages`() {
+    fun `fast long press opens text popup with Copy Delete Clear All Messages and hides Copy for photos`() {
         composeRule.mainClock.autoAdvance = false
 
         var messages by mutableStateOf(
             listOf(
                 ChatMessage(id = "u1", sender = ChatMessage.SENDER_USER, text = "Hello Neon Chat"),
-                ChatMessage(id = "u2", sender = ChatMessage.SENDER_USER, text = "Keep this message")
+                ChatMessage(id = "u2", sender = ChatMessage.SENDER_USER, text = "Keep this message"),
+                ChatMessage(
+                    id = "img1",
+                    sender = ChatMessage.SENDER_MODEL,
+                    text = "यहाँ आपकी तस्वीर तैयार है",
+                    messageType = ChatMessage.TYPE_IMAGE_GEN,
+                    imageUrl = "file:///fake/generated_photo.png"
+                )
             )
         )
         var selectedForMenu by mutableStateOf<ChatMessage?>(null)
@@ -280,30 +287,30 @@ class ThemeToggleAndMessageMenuTest {
             }
         }
 
-        // 1. Short press (600ms) MUST NOT trigger popup menu
+        // 1. Brief tap (200ms) MUST NOT trigger popup menu
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput {
             down(center)
         }
-        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.mainClock.advanceTimeBy(200L)
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput {
             up()
         }
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.onNodeWithTag("message_long_press_popup").assertDoesNotExist()
 
-        // 2. Hold ~2.2 seconds opens popup with exact 3 items
+        // 2. Fast <= 1s hold (~550ms) opens popup with Copy, Delete, Clear All Messages on text messages
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput {
             down(center)
         }
-        composeRule.mainClock.advanceTimeBy(2300L)
+        composeRule.mainClock.advanceTimeBy(550L)
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput {
             up()
         }
         composeRule.mainClock.advanceTimeByFrame()
 
         composeRule.onNodeWithTag("message_long_press_popup").assertIsDisplayed()
-        composeRule.onNodeWithText("Copy Text").assertIsDisplayed()
-        composeRule.onNodeWithText("Delete Message").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy").assertIsDisplayed()
+        composeRule.onNodeWithText("Delete").assertIsDisplayed()
         composeRule.onNodeWithText("Clear All Messages").assertIsDisplayed()
 
         // 3. Tapping outside (scrim) closes popup
@@ -312,9 +319,26 @@ class ThemeToggleAndMessageMenuTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("message_long_press_popup").assertDoesNotExist()
 
-        // 4. Open again and test Copy Text copies ONLY selected message
+        // 4. Long pressing image/photo message hides Copy and shows ONLY Delete and Clear All Messages
+        composeRule.onNodeWithTag("ai_message_bubble_img1").performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(550L)
+        composeRule.onNodeWithTag("ai_message_bubble_img1").performTouchInput { up() }
+        composeRule.mainClock.advanceTimeBy(200L)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("message_long_press_popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("message_menu_copy").assertDoesNotExist()
+        composeRule.onNodeWithText("Copy").assertDoesNotExist()
+        composeRule.onNodeWithText("Delete").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear All Messages").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("message_menu_scrim").performClick()
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.waitForIdle()
+
+        // 5. Open text message and test Copy copies ONLY selected message
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput { down(center) }
-        composeRule.mainClock.advanceTimeBy(2300L)
+        composeRule.mainClock.advanceTimeBy(550L)
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput { up() }
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
@@ -325,9 +349,9 @@ class ThemeToggleAndMessageMenuTest {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         assertEquals("Hello Neon Chat", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
-        // 5. Open again, select Delete Message -> Cancel preserves u1, then confirm Delete removes ONLY u1
+        // 6. Select Delete -> Cancel preserves messages, then confirm Delete removes ONLY u1
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput { down(center) }
-        composeRule.mainClock.advanceTimeBy(2300L)
+        composeRule.mainClock.advanceTimeBy(550L)
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput { up() }
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
@@ -339,10 +363,10 @@ class ThemeToggleAndMessageMenuTest {
         composeRule.onNodeWithTag("confirm_delete_message_cancel").performClick()
         composeRule.mainClock.advanceTimeBy(300L)
         composeRule.waitForIdle()
-        assertEquals(2, messages.size)
+        assertEquals(3, messages.size)
 
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput { down(center) }
-        composeRule.mainClock.advanceTimeBy(2300L)
+        composeRule.mainClock.advanceTimeBy(550L)
         composeRule.onNodeWithTag("user_message_bubble_u1").performTouchInput { up() }
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
@@ -352,11 +376,11 @@ class ThemeToggleAndMessageMenuTest {
         composeRule.onNodeWithTag("confirm_delete_message_confirm").performClick()
         composeRule.mainClock.advanceTimeBy(300L)
         composeRule.waitForIdle()
-        assertEquals(listOf("u2"), messages.map { it.id })
+        assertEquals(listOf("u2", "img1"), messages.map { it.id })
 
-        // 6. Long-press u2 -> Clear All Messages -> Cancel keeps u2 -> Confirm clears all
+        // 7. Long-press u2 -> Clear All Messages -> Cancel keeps u2 -> Confirm clears all
         composeRule.onNodeWithTag("user_message_bubble_u2").performTouchInput { down(center) }
-        composeRule.mainClock.advanceTimeBy(2300L)
+        composeRule.mainClock.advanceTimeBy(550L)
         composeRule.onNodeWithTag("user_message_bubble_u2").performTouchInput { up() }
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
@@ -368,10 +392,10 @@ class ThemeToggleAndMessageMenuTest {
         composeRule.onNodeWithTag("confirm_clear_messages_cancel").performClick()
         composeRule.mainClock.advanceTimeBy(300L)
         composeRule.waitForIdle()
-        assertEquals(1, messages.size)
+        assertEquals(2, messages.size)
 
         composeRule.onNodeWithTag("user_message_bubble_u2").performTouchInput { down(center) }
-        composeRule.mainClock.advanceTimeBy(2300L)
+        composeRule.mainClock.advanceTimeBy(550L)
         composeRule.onNodeWithTag("user_message_bubble_u2").performTouchInput { up() }
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()

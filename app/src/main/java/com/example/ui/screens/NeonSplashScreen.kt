@@ -1,11 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,20 +30,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -58,9 +48,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonPurple
-import kotlinx.coroutines.delay
 
-private const val DEFAULT_SPLASH_DURATION_MS = 2200L
+internal const val DEFAULT_SPLASH_DURATION_MS = 1000L
 
 @Composable
 fun NeonSplashScreen(
@@ -68,79 +57,20 @@ fun NeonSplashScreen(
     modifier: Modifier = Modifier,
     durationMs: Long = DEFAULT_SPLASH_DURATION_MS
 ) {
-    // Auto-transition to main app once rotation & loading finishes
+    val loadingProgress = remember { Animatable(0f) }
+
+    // Fast ~1s straight loading completion before opening the main app
     LaunchedEffect(durationMs) {
-        delay(durationMs)
+        val targetMillis = durationMs.coerceAtLeast(100L).toInt()
+        loadingProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = targetMillis,
+                easing = FastOutSlowInEasing
+            )
+        )
         onSplashFinished()
     }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "neon_splash_anim")
-
-    // Continuous 360-degree rotation of the entire NEON logo like a loading spinner
-    val logoRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "logo_rotation"
-    )
-
-    // Independent high-speed spin of the glowing white star in the 'O'
-    val starRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "star_rotation"
-    )
-
-    // Pulsing breathing scale for dynamic high-tech loading feel
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
-
-    // Pulsing neon star glow alpha
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glow_alpha"
-    )
-
-    // Rotating orbital neon halo ring around the loading logo
-    val haloRingRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "halo_ring_rotation"
-    )
-
-    // Loading progress bar animation (0% to 100% across the splash duration)
-    val loadingProgress by infiniteTransition.animateFloat(
-        initialValue = 0.1f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMs.toInt(), easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "loading_progress"
-    )
 
     Box(
         modifier = modifier
@@ -161,7 +91,7 @@ fun NeonSplashScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Dark atmospheric vignette overlay
+        // Subtle dark atmospheric vignette overlay
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -170,221 +100,147 @@ fun NeonSplashScreen(
                         colors = listOf(
                             Color.Black.copy(alpha = 0.35f),
                             Color.Transparent,
-                            Color.Black.copy(alpha = 0.75f)
+                            Color.Black.copy(alpha = 0.80f)
                         )
                     )
                 )
         )
 
-        // Center Content: Rotating NEON Logo & Glowing Star
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        // Center Content: Straight, completely still NEON Logo & Star (Zero rotation)
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = 32.dp, vertical = 72.dp)
         ) {
-            Box(
+            BoxWithConstraints(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(280.dp)
-                    .scale(pulseScale)
+                    .fillMaxWidth(0.76f)
+                    .widthIn(max = 300.dp)
+                    .testTag("splash_static_logo")
             ) {
-                // Outer glowing neon orbital loading ring
+                val logoWidth = maxWidth
+                val logoHeight = logoWidth * (250f / 760f)
+
                 Box(
                     modifier = Modifier
-                        .size(270.dp)
-                        .rotate(haloRingRotation)
-                        .drawBehind {
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        NeonBlue.copy(alpha = 0.25f),
-                                        Color.White.copy(alpha = 0.9f),
-                                        NeonPurple.copy(alpha = 0.65f),
-                                        Color.Transparent
-                                    )
-                                ),
-                                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                        }
-                )
-
-                // Secondary soft counter-rotating ambient glow ring
-                Box(
-                    modifier = Modifier
-                        .size(240.dp)
-                        .rotate(-haloRingRotation * 0.7f)
-                        .alpha(glowAlpha * 0.4f)
-                        .drawBehind {
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        NeonPurple.copy(alpha = 0.4f),
-                                        Color.White.copy(alpha = 0.6f),
-                                        NeonBlue.copy(alpha = 0.4f),
-                                        Color.Transparent
-                                    )
-                                ),
-                                style = Stroke(width = 2.dp.toPx())
-                            )
-                        }
-                )
-
-                // The Rotating NEON Logo container
-                BoxWithConstraints(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth(0.85f)
-                        .rotate(logoRotation)
-                        .testTag("splash_rotating_logo")
+                        .width(logoWidth)
+                        .height(logoHeight)
                 ) {
-                    val logoWidth = maxWidth
-                    val logoHeight = logoWidth * (250f / 760f)
+                    // Soft static ambient glow behind the NEON emblem
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_neon_splash_logo),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(10.dp)
+                            .alpha(0.65f)
+                    )
+
+                    // Straight, crisp NEON Logo
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_neon_splash_logo),
+                        contentDescription = "NEON Logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Straight, still four-point star centered cleanly inside the 'O'
+                    val starSize = logoHeight * 0.88f
+                    val starOffsetX = logoWidth * 0.642f - (starSize / 2f)
+                    val starOffsetY = (logoHeight - starSize) / 2f
 
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .width(logoWidth)
-                            .height(logoHeight)
+                            .offset(x = starOffsetX, y = starOffsetY)
+                            .size(starSize)
+                            .testTag("splash_static_star")
                     ) {
-                        // Ambient bloom glow behind the logo
                         Image(
-                            painter = painterResource(id = R.drawable.ic_neon_splash_logo),
+                            painter = painterResource(id = R.drawable.ic_neon_star_glow),
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .blur(10.dp)
-                                .alpha(glowAlpha * 0.75f)
+                                .blur(8.dp)
+                                .alpha(0.8f)
                         )
-
-                        // Main high-resolution NEON Logo
                         Image(
-                            painter = painterResource(id = R.drawable.ic_neon_splash_logo),
-                            contentDescription = "NEON Logo",
+                            painter = painterResource(id = R.drawable.ic_neon_star_glow),
+                            contentDescription = "NEON Star Emblem",
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-
-                        // The Independent Rotating Glowing Star in the 'O'
-                        // The 'O' is located at 64.2% of the width and 50% height
-                        val starSize = logoHeight * 0.88f
-                        val starOffsetX = logoWidth * 0.642f - (starSize / 2f)
-                        val starOffsetY = (logoHeight - starSize) / 2f
-
-                        Box(
-                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .offset(x = starOffsetX, y = starOffsetY)
-                                .size(starSize)
-                                .rotate(starRotation)
-                                .testTag("splash_rotating_star")
-                        ) {
-                            // Star bloom glow
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_neon_star_glow),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(8.dp)
-                                    .alpha(glowAlpha)
-                            )
-
-                            // Bright rotating starburst
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_neon_star_glow),
-                                contentDescription = "Glowing Star",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(0.95f)
-                            )
-                        }
+                                .fillMaxSize()
+                                .alpha(0.95f)
+                        )
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(36.dp))
-
-            // Loading Status & Glowing Progress Track
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 240.dp)
+        // Bottom Loading Section: Clean progress bar anchored near bottom of screen
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 32.dp)
+                .padding(bottom = 36.dp)
+                .testTag("splash_bottom_loading_container")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                // Glowing Slim Progress Bar
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.White.copy(alpha = 0.12f),
+                Box(
                     modifier = Modifier
-                        .width(180.dp)
-                        .height(3.5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 0.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(loadingProgress)
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = listOf(NeonBlue, Color.White, NeonPurple)
-                                    )
-                                )
-                                .testTag("splash_loading_indicator")
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Futuristic Subtitle & Pulsing Loading Indicator
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .alpha(glowAlpha)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "NEON CHAT",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            letterSpacing = 3.sp
-                        ),
-                        color = Color.White.copy(alpha = 0.9f),
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.9f))
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "INITIALIZING AI...",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 10.sp,
-                        letterSpacing = 1.5.sp,
-                        fontWeight = FontWeight.Medium
+                    text = "NEON CHAT",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        letterSpacing = 3.sp
                     ),
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = Color.White.copy(alpha = 0.9f),
                     textAlign = TextAlign.Center
                 )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Clean Bottom Neon Progress Bar
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.White.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .width(210.dp)
+                    .height(4.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(loadingProgress.value.coerceIn(0.06f, 1f))
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(NeonBlue, Color.White, NeonPurple)
+                                )
+                            )
+                            .testTag("splash_loading_indicator")
+                    )
+                }
             }
         }
     }

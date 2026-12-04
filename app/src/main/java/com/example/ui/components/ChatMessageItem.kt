@@ -80,12 +80,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Triggers [onHoldCompleted] only after holding steady for ~2.2 seconds (within 2-3s range).
+ * Triggers [onHoldCompleted] rapidly (~500ms hold, <= 1s) so the popup opens cleanly.
  * Cancels immediately on pointer release or scroll movement.
  */
 private fun Modifier.longPressHoldDetector(
     key: Any,
-    holdDurationMs: Long = 1000L,
+    holdDurationMs: Long = 500L,
     onHoldStateChanged: (Boolean) -> Unit = {},
     onHoldCompleted: () -> Unit
 ): Modifier = composed {
@@ -141,19 +141,20 @@ fun ChatMessageItem(
     onSaveImage: (String) -> Unit,
     onSaveMusic: (fileUri: String, title: String) -> Unit = { _, _ -> },
     onLongPressMessage: (ChatMessage) -> Unit = {},
-    longPressDelayMs: Long = 1000L,
+    longPressDelayMs: Long = 500L,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val palette = NeonTheme.palette
     var isHolding by remember(message.id) { mutableStateOf(false) }
+    var suppressImageClickAfterLongPress by remember(message.id) { mutableStateOf(false) }
     val holdScale by animateFloatAsState(
         targetValue = if (isHolding) 0.97f else 1f,
         label = "messageHoldScale"
     )
 
     if (message.isUser) {
-        // User message bubble (Aligned Right) with ~2.2s long-press popup menu
+        // User message bubble (Aligned Right) with fast <=1s long-press popup menu
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -168,8 +169,14 @@ fun ChatMessageItem(
                     .longPressHoldDetector(
                         key = message.id,
                         holdDurationMs = longPressDelayMs,
-                        onHoldStateChanged = { isHolding = it },
-                        onHoldCompleted = { onLongPressMessage(message) }
+                        onHoldStateChanged = { holding ->
+                            if (holding) suppressImageClickAfterLongPress = false
+                            isHolding = holding
+                        },
+                        onHoldCompleted = {
+                            suppressImageClickAfterLongPress = true
+                            onLongPressMessage(message)
+                        }
                     )
                     .testTag("user_message_bubble_${message.id}")
             ) {
@@ -232,7 +239,13 @@ fun ChatMessageItem(
                                 .padding(bottom = 6.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .border(1.dp, palette.border, RoundedCornerShape(16.dp))
-                                .clickable { onPreviewImage(message.imageUrl) }
+                                .clickable {
+                                    if (suppressImageClickAfterLongPress) {
+                                        suppressImageClickAfterLongPress = false
+                                    } else {
+                                        onPreviewImage(message.imageUrl)
+                                    }
+                                }
                         ) {
                             SubcomposeAsyncImage(
                                 model = message.imageUrl,
@@ -305,8 +318,14 @@ fun ChatMessageItem(
                     .longPressHoldDetector(
                         key = message.id,
                         holdDurationMs = longPressDelayMs,
-                        onHoldStateChanged = { isHolding = it },
-                        onHoldCompleted = { onLongPressMessage(message) }
+                        onHoldStateChanged = { holding ->
+                            if (holding) suppressImageClickAfterLongPress = false
+                            isHolding = holding
+                        },
+                        onHoldCompleted = {
+                            suppressImageClickAfterLongPress = true
+                            onLongPressMessage(message)
+                        }
                     )
                     .testTag("ai_message_bubble_${message.id}")
             ) {
@@ -352,7 +371,13 @@ fun ChatMessageItem(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .border(1.dp, palette.border, RoundedCornerShape(18.dp))
-                            .clickable { onPreviewImage(message.imageUrl) }
+                            .clickable {
+                                if (suppressImageClickAfterLongPress) {
+                                    suppressImageClickAfterLongPress = false
+                                } else {
+                                    onPreviewImage(message.imageUrl)
+                                }
+                            }
                     ) {
                         SubcomposeAsyncImage(
                             model = message.imageUrl,
